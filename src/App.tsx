@@ -1,8 +1,12 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import {
   ArrowRight,
+  Camera,
   Check,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  CircleUserRound,
   Heart,
   LogIn,
   MapPin,
@@ -12,17 +16,19 @@ import {
   Search,
   Send,
   ShieldCheck,
+  Trash2,
   X,
 } from "lucide-react";
 import { api, type AccountType, type CommunityPost, type CurrentUser, type Pet } from "./api";
 
-type Page = "home" | "shelter" | "gift" | "community";
+type Page = "home" | "shelter" | "gift" | "community" | "account";
 type AuthMode = "login" | "register";
 type PetFilters = {
   search: string;
   city: string;
   species: string;
-  age: string;
+  minAgeYears: string;
+  maxAgeYears: string;
 };
 
 const fallbackImages: Record<Pet["species"], string> = {
@@ -39,13 +45,6 @@ function ageLabel(months: number) {
   return extraMonths ? `${years} yr ${extraMonths} mo` : `${years} ${years === 1 ? "year" : "years"}`;
 }
 
-function ageRange(value: string) {
-  if (value === "Under 1 year") return { minAgeMonths: 0, maxAgeMonths: 11 };
-  if (value === "1–3 years") return { minAgeMonths: 12, maxAgeMonths: 36 };
-  if (value === "3+ years") return { minAgeMonths: 37 };
-  return {};
-}
-
 function App() {
   const [page, setPage] = useState<Page>("home");
   const [user, setUser] = useState<CurrentUser | null>(null);
@@ -57,7 +56,8 @@ function App() {
     search: "",
     city: "",
     species: "All pets",
-    age: "Any age",
+    minAgeYears: "",
+    maxAgeYears: "",
   });
   const [authMode, setAuthMode] = useState<AuthMode | null>(null);
   const [petFormOpen, setPetFormOpen] = useState(false);
@@ -65,6 +65,9 @@ function App() {
   const [error, setError] = useState("");
   const [toast, setToast] = useState("");
   const [loadingPets, setLoadingPets] = useState(true);
+  const [myListings, setMyListings] = useState<Pet[]>([]);
+  const [savedPets, setSavedPets] = useState<Pet[]>([]);
+  const [loadingDashboard, setLoadingDashboard] = useState(false);
 
   const openAuth = (mode: AuthMode) => {
     setError("");
@@ -101,9 +104,8 @@ function App() {
             : filters.species;
       query.set("species", species);
     }
-    for (const [key, value] of Object.entries(ageRange(filters.age))) {
-      query.set(key, String(value));
-    }
+    if (filters.minAgeYears) query.set("minAgeMonths", String(Math.round(Number(filters.minAgeYears) * 12)));
+    if (filters.maxAgeYears) query.set("maxAgeMonths", String(Math.round(Number(filters.maxAgeYears) * 12)));
     return query.toString();
   }, [page, filters]);
 
@@ -149,6 +151,30 @@ function App() {
       .then(({ petIds }) => setFavorites(new Set(petIds)))
       .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : "Could not load saved pets."));
   }, [user?.id]);
+
+  useEffect(() => {
+    if (!user || page !== "account") return;
+    let active = true;
+    setLoadingDashboard(true);
+    Promise.all([
+      api<{ pets: Pet[] }>("/account/listings"),
+      api<{ pets: Pet[] }>("/account/favorites"),
+    ])
+      .then(([{ pets: listings }, { pets: saved }]) => {
+        if (!active) return;
+        setMyListings(listings);
+        setSavedPets(saved);
+      })
+      .catch((cause: unknown) => {
+        if (active) setError(cause instanceof Error ? cause.message : "Could not load your dashboard.");
+      })
+      .finally(() => {
+        if (active) setLoadingDashboard(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [page, user?.id]);
 
   const updateFilters = (partial: Partial<PetFilters>) =>
     setFilters((current) => ({ ...current, ...partial }));
@@ -201,26 +227,48 @@ function App() {
     }
   };
 
-  const addPet = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const data = new FormData(form);
+  const addPet = async (data: FormData) => {
+    const photoUrls = data.getAll("photoUrls").map(String).map((photo) => photo.trim()).filter(Boolean);
+    const photoFiles = data.getAll("photoFiles").filter((file): file is File => file instanceof File);
+    if (photoUrls.length + photoFiles.length === 0) {
+      setError("Add at least one photo using a URL or a file from your device.");
+      return;
+    }
+    if (photoUrls.length + photoFiles.length > 10) {
+      setError("A pet listing can have at most ten photos.");
+      return;
+    }
     const payload = {
-      name: String(data.get("name")),
-      species: String(data.get("species")),
-      breed: String(data.get("breed")),
-      ageMonths: Number(data.get("ageMonths")),
-      city: String(data.get("city")),
-      description: String(data.get("description")),
-      imageUrl: String(data.get("imageUrl") ?? ""),
+      name: String(data.get("name") ?? ""),
+      species: String(data.get("species") ?? ""),
+      breed: String(data.get("breed") ?? ""),
+      ageMonths: Math.round(Number(data.get("ageYears")) * 12),
+      city: String(data.get("city") ?? ""),
+      description: String(data.get("description") ?? ""),
     };
     try {
-      await api<{ pet: Pet }>("/pets", { method: "POST", body: JSON.stringify(payload) });
+      let photos = photoUrls;
+      if (photoFiles.length) {
+        const uploadData = new FormData();
+        photoFiles.forEach((file) => uploadData.append("photos", file));
+        const uploaded = await api<{ photos: string[] }>("/uploads", {
+          method: "POST",
+          body: uploadData,
+        });
+        photos = [...photos, ...uploaded.photos];
+      }
+      await api<{ pet: Pet }>("/pets", { method: "POST", body: JSON.stringify({ ...payload, photos }) });
       setPetFormOpen(false);
-      form.reset();
-      changePage(user?.accountType === "shelter" ? "shelter" : "gift");
+      changePage("account");
       notify("Your pet listing is live.");
-      setFilters((current) => ({ ...current, search: "", city: "", species: "All pets", age: "Any age" }));
+      setFilters((current) => ({
+        ...current,
+        search: "",
+        city: "",
+        species: "All pets",
+        minAgeYears: "",
+        maxAgeYears: "",
+      }));
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not create the pet listing.");
     }
@@ -279,6 +327,117 @@ function App() {
     }
   };
 
+  const refreshDashboard = async () => {
+    const [{ pets: listings }, { pets: saved }] = await Promise.all([
+      api<{ pets: Pet[] }>("/account/listings"),
+      api<{ pets: Pet[] }>("/account/favorites"),
+    ]);
+    setMyListings(listings);
+    setSavedPets(saved);
+  };
+
+  const updatePetStatus = async (pet: Pet) => {
+    const status = pet.status === "taken" ? "available" : "taken";
+    try {
+      const { pet: updatedPet } = await api<{ pet: Pet }>(`/pets/${pet.id}/status`, {
+        method: "PATCH",
+        body: JSON.stringify({ status }),
+      });
+      setMyListings((current) => current.map((item) => item.id === pet.id ? updatedPet : item));
+      setSavedPets((current) => current.map((item) => item.id === pet.id ? updatedPet : item));
+      if (status === "taken") setPets((current) => current.filter((item) => item.id !== pet.id));
+      await refreshDashboard();
+      notify(status === "taken" ? "Marked as taken. It will be removed in 24 hours." : "Your listing is available again.");
+      void api<{ pets: Pet[] }>("/pets/suggestions").then(({ pets: next }) => setSuggestions(next));
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not update this listing.");
+    }
+  };
+
+  const deletePet = async (pet: Pet) => {
+    if (!window.confirm(`Permanently delete ${pet.name}'s listing?`)) return;
+    try {
+      await api<void>(`/pets/${pet.id}`, { method: "DELETE" });
+      setMyListings((current) => current.filter((item) => item.id !== pet.id));
+      setSavedPets((current) => current.filter((item) => item.id !== pet.id));
+      setFavorites((current) => {
+        const next = new Set(current);
+        next.delete(pet.id);
+        return next;
+      });
+      setPets((current) => current.filter((item) => item.id !== pet.id));
+      setSuggestions((current) => current.filter((item) => item.id !== pet.id));
+      notify("Pet listing deleted.");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not delete this listing.");
+    }
+  };
+
+  const updateProfile = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const data = new FormData(form);
+    const payload = Object.fromEntries(data.entries());
+    if (!payload.currentPassword && !payload.newPassword) {
+      delete payload.currentPassword;
+      delete payload.newPassword;
+    }
+    try {
+      const result = await api<{ user: CurrentUser }>("/account/profile", {
+        method: "PATCH",
+        body: JSON.stringify(payload),
+      });
+      setUser(result.user);
+      for (const fieldName of ["currentPassword", "newPassword"]) {
+        const field = form.elements.namedItem(fieldName);
+        if (field instanceof HTMLInputElement) field.value = "";
+      }
+      notify("Your account details have been updated.");
+      void refreshPosts().catch((cause: unknown) =>
+        setError(cause instanceof Error ? cause.message : "Could not refresh community posts."),
+      );
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not update your account.");
+    }
+  };
+
+  const deleteAccount = async () => {
+    if (!window.confirm("Delete your account and pet listings? Your posts and comments will remain as deleted_user.")) return;
+    try {
+      await api<void>("/account", { method: "DELETE" });
+      setUser(null);
+      setPage("home");
+      setFavorites(new Set());
+      setMyListings([]);
+      setSavedPets([]);
+      await refreshPosts();
+      notify("Your account has been deleted.");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not delete your account.");
+    }
+  };
+
+  const deletePost = async (post: CommunityPost) => {
+    if (!window.confirm("Delete this post and its comments?")) return;
+    try {
+      await api<void>(`/community/posts/${post.id}`, { method: "DELETE" });
+      await refreshPosts();
+      notify("Your post has been deleted.");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not delete this post.");
+    }
+  };
+
+  const deleteComment = async (postId: string, commentId: string) => {
+    if (!window.confirm("Delete this comment?")) return;
+    try {
+      await api<void>(`/community/posts/${postId}/comments/${commentId}`, { method: "DELETE" });
+      await refreshPosts();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not delete this comment.");
+    }
+  };
+
   const handleAddPet = () => {
     if (!user) {
       openAuth("register");
@@ -287,8 +446,13 @@ function App() {
     setPetFormOpen(true);
   };
 
-  const pageTitle =
-    page === "shelter" ? "Shelter pets" : page === "gift" ? "Pets looking for a new home" : "Pets near you";
+  const pageTitle = page === "shelter"
+    ? "Shelter pets"
+    : page === "gift"
+      ? "Pets looking for a new home"
+      : page === "account"
+        ? "Your account"
+        : "Pets near you";
 
   return (
     <div className="app-shell">
@@ -305,8 +469,10 @@ function App() {
         <div className="header-actions">
           {user ? (
             <>
-              <span className="account-greeting">Hi, {user.firstName}</span>
+              <span className="account-greeting">Hi, {user.accountType === "shelter" ? user.shelter?.name : user.firstName}</span>
+              <button className={`text-button account-link ${page === "account" ? "active" : ""}`} onClick={() => changePage("account")}><CircleUserRound size={16} /> Account</button>
               <button className="button button-outline" onClick={handleAddPet}><Plus size={16} /> Add a pet</button>
+              <button className="mobile-add" onClick={handleAddPet} aria-label="Add a pet"><Plus size={18} /></button>
               <button className="text-button" onClick={logout}>Sign out</button>
             </>
           ) : (
@@ -325,17 +491,13 @@ function App() {
             <section className="hero">
               <div className="hero-copy">
                 <span className="eyebrow"><PawPrint size={14} /> GOOD PEOPLE. GOOD PETS.</span>
-                <h1>A good home starts with <em>hello.</em></h1>
+                <h1>Every paw deserves <em>a place to call home.</em></h1>
                 <p>Meet pets from local shelters and caring people finding them a new home.</p>
                 <form className="search-bar" onSubmit={(event) => { event.preventDefault(); changePage("shelter"); }}>
                   <label><Search size={17} /><input value={filters.search} onChange={(event) => updateFilters({ search: event.target.value })} placeholder="Name, breed, or city" aria-label="Search pets" /></label>
                   <label><MapPin size={17} /><input value={filters.city} onChange={(event) => updateFilters({ city: event.target.value })} placeholder="Any city" aria-label="Filter by city" /></label>
                   <button className="button button-primary" aria-label="Search"><ArrowRight size={17} /></button>
                 </form>
-              </div>
-              <div className="hero-photo">
-                <img src="https://images.unsplash.com/photo-1537151608828-ea2b11777ee8?auto=format&fit=crop&w=1000&q=85" alt="A dog ready to meet its new family" />
-                <div className="hero-caption"><Heart size={16} fill="currentColor" /> A new friend is closer than you think.</div>
               </div>
             </section>
             <section className="content-section">
@@ -366,7 +528,8 @@ function App() {
               <label className="filter-field"><Search size={16} /><input value={filters.search} onChange={(event) => updateFilters({ search: event.target.value })} placeholder="Name, breed, or city" aria-label="Search pets" /></label>
               <label className="filter-field"><MapPin size={16} /><input value={filters.city} onChange={(event) => updateFilters({ city: event.target.value })} placeholder="Any city" aria-label="Filter by city" /></label>
               <label className="filter-select"><select value={filters.species} onChange={(event) => updateFilters({ species: event.target.value })} aria-label="Filter by pet type"><option>All pets</option><option>Dogs</option><option>Cats</option><option>Small pets</option><option>Other</option></select><ChevronDown size={15} /></label>
-              <label className="filter-select"><select value={filters.age} onChange={(event) => updateFilters({ age: event.target.value })} aria-label="Filter by age"><option>Any age</option><option>Under 1 year</option><option>1–3 years</option><option>3+ years</option></select><ChevronDown size={15} /></label>
+              <label className="age-filter"><span>Age from</span><input aria-label="Minimum age in years" type="number" min="0" max="100" step="0.25" value={filters.minAgeYears} placeholder="Any" onChange={(event) => updateFilters({ minAgeYears: event.target.value })} /><small>yr</small></label>
+              <label className="age-filter"><span>Age to</span><input aria-label="Maximum age in years" type="number" min="0" max="100" step="0.25" value={filters.maxAgeYears} placeholder="Any" onChange={(event) => updateFilters({ maxAgeYears: event.target.value })} /><small>yr</small></label>
               <span className="result-count">{pets.length} pets</span>
             </div>
             {loadingPets ? <p className="empty-note">Finding pets…</p> : pets.length ? (
@@ -402,18 +565,33 @@ function App() {
                   onLogin={() => openAuth("login")}
                   onLike={() => void toggleLike(post)}
                   onComment={(event) => void addComment(event, post.id)}
+                  onDeletePost={() => void deletePost(post)}
+                  onDeleteComment={(commentId) => void deleteComment(post.id, commentId)}
                 />
               ))}
               {!posts.length && <p className="empty-note">No discussions yet. Start the first one.</p>}
             </div>
           </section>
         )}
+        {page === "account" && user && (
+          <AccountDashboard
+            user={user}
+            listings={myListings}
+            savedPets={savedPets}
+            loading={loadingDashboard}
+            onProfileSubmit={updateProfile}
+            onAddPet={handleAddPet}
+            onSelectPet={openPet}
+            onUpdatePetStatus={(pet) => void updatePetStatus(pet)}
+            onDeletePet={(pet) => void deletePet(pet)}
+            onDeleteAccount={() => void deleteAccount()}
+          />
+        )}
       </main>
 
       <footer className="site-footer">
         <span><PawPrint size={16} /> Raining Cats & Dogs</span>
         <span>Helping good pets find good people.</span>
-        <a href="/api/docs" target="_blank" rel="noreferrer">API documentation</a>
       </footer>
 
       {error && <div className="notice notice-error" role="alert"><span>{error}</span><button onClick={() => setError("")} aria-label="Dismiss error"><X size={15} /></button></div>}
@@ -488,7 +666,7 @@ function PetGrid({
         <article className="pet-card" key={pet.id}>
           <div className="pet-image">
             <button className="image-action" onClick={() => onSelect(pet)} aria-label={`View ${pet.name}`}>
-              <img src={pet.imageUrl || fallbackImages[pet.species]} alt={pet.name} loading="lazy" />
+              <img src={pet.photos[0] || fallbackImages[pet.species]} alt={pet.name} loading="lazy" />
             </button>
             <span className="source-pill">{pet.source === "shelter" ? "Shelter" : "Rehoming"}</span>
             <button className={`favorite-button ${favorites.has(pet.id) ? "saved" : ""}`} onClick={() => onFavorite(pet)} aria-label={favorites.has(pet.id) ? `Unsave ${pet.name}` : `Save ${pet.name}`} aria-pressed={favorites.has(pet.id)}>
@@ -512,20 +690,25 @@ function CommunityCard({
   onLogin,
   onLike,
   onComment,
+  onDeletePost,
+  onDeleteComment,
 }: {
   post: CommunityPost;
   user: CurrentUser | null;
   onLogin: () => void;
   onLike: () => void;
   onComment: (event: FormEvent<HTMLFormElement>) => void;
+  onDeletePost: () => void;
+  onDeleteComment: (commentId: string) => void;
 }) {
   return (
     <article className="community-post">
       <div className="post-byline">
         <span className="avatar">{post.author.name.slice(0, 1).toUpperCase()}</span>
         <span><strong>{post.author.name}</strong><small>{post.author.accountType === "shelter" ? "Shelter account" : "Community member"}</small></span>
-        <time>{new Date(post.createdAt).toLocaleDateString()}</time>
+        <time dateTime={post.createdAt}>{new Date(post.createdAt).toLocaleDateString()}</time>
       </div>
+      {post.ownedByMe && <button className="delete-content-button" onClick={onDeletePost}><Trash2 size={14} /> Delete post</button>}
       <h3>{post.title}</h3>
       <p className="post-body">{post.body}</p>
       <div className="post-actions">
@@ -535,7 +718,14 @@ function CommunityCard({
         <span><MessageCircle size={16} /> {post.comments.length} comments</span>
       </div>
       {post.comments.map((comment) => (
-        <div className="comment" key={comment.id}><strong>{comment.author}</strong><span>{comment.body}</span></div>
+        <div className="comment" key={comment.id}>
+          <div className="comment-byline">
+            <strong>{comment.author}</strong>
+            <time dateTime={comment.createdAt}>{new Date(comment.createdAt).toLocaleDateString()}</time>
+            {comment.ownedByMe && <button className="delete-icon-button" onClick={() => onDeleteComment(comment.id)} aria-label="Delete your comment"><Trash2 size={13} /></button>}
+          </div>
+          <span>{comment.body}</span>
+        </div>
       ))}
       {user ? (
         <form className="comment-form" onSubmit={onComment}>
@@ -544,6 +734,153 @@ function CommunityCard({
         </form>
       ) : (
         <button className="comment-login" onClick={onLogin}>Log in to comment</button>
+      )}
+    </article>
+  );
+}
+
+function AccountDashboard({
+  user,
+  listings,
+  savedPets,
+  loading,
+  onProfileSubmit,
+  onAddPet,
+  onSelectPet,
+  onUpdatePetStatus,
+  onDeletePet,
+  onDeleteAccount,
+}: {
+  user: CurrentUser;
+  listings: Pet[];
+  savedPets: Pet[];
+  loading: boolean;
+  onProfileSubmit: (event: FormEvent<HTMLFormElement>) => void;
+  onAddPet: () => void;
+  onSelectPet: (pet: Pet) => void;
+  onUpdatePetStatus: (pet: Pet) => void;
+  onDeletePet: (pet: Pet) => void;
+  onDeleteAccount: () => void;
+}) {
+  return (
+    <section className="content-section account-page">
+      <div className="dashboard-heading">
+        <div>
+          <span className="eyebrow"><CircleUserRound size={14} /> ACCOUNT DASHBOARD</span>
+          <h1>Your account</h1>
+          <p>Manage your details, listings, and saved pets in one place.</p>
+        </div>
+        <button className="button button-primary" onClick={onAddPet}><Plus size={16} /> Add a pet</button>
+      </div>
+
+      <div className="dashboard-grid">
+        <section className="dashboard-panel profile-panel">
+          <span className="eyebrow">YOUR DETAILS</span>
+          <h2>Account information</h2>
+          <form
+            key={`${user.id}-${user.email}-${user.city}-${user.phone}-${user.firstName}-${user.lastName}-${user.shelter?.name}-${user.shelter?.address}-${user.shelter?.phone}`}
+            className="auth-form account-form"
+            onSubmit={onProfileSubmit}
+          >
+            {user.accountType === "personal" ? (
+              <div className="form-row">
+                <label>First name<input name="firstName" required maxLength={80} defaultValue={user.firstName} /></label>
+                <label>Last name<input name="lastName" required maxLength={80} defaultValue={user.lastName} /></label>
+              </div>
+            ) : (
+              <>
+                <label>Shelter name<input name="shelterName" required maxLength={140} defaultValue={user.shelter?.name ?? ""} /></label>
+                <label>Shelter address<input name="shelterAddress" required maxLength={240} defaultValue={user.shelter?.address ?? ""} /></label>
+                <label>Public shelter phone<input name="shelterPhone" type="tel" required maxLength={40} defaultValue={user.shelter?.phone ?? ""} /></label>
+              </>
+            )}
+            <label>Email<input name="email" type="email" required defaultValue={user.email} /></label>
+            <div className="form-row">
+              <label>City<input name="city" required maxLength={100} defaultValue={user.city} /></label>
+              <label>Phone number<input name="phone" type="tel" required maxLength={40} defaultValue={user.phone} /></label>
+            </div>
+            <div className="password-change">
+              <strong>Change password <span className="optional">(optional)</span></strong>
+              <div className="form-row">
+                <label>Current password<input name="currentPassword" type="password" autoComplete="current-password" /></label>
+                <label>New password<input name="newPassword" type="password" minLength={8} autoComplete="new-password" /></label>
+              </div>
+            </div>
+            <button className="button button-primary button-wide">Save account changes</button>
+          </form>
+        </section>
+
+        <div className="dashboard-lists">
+          <section className="dashboard-panel">
+            <div className="dashboard-section-heading">
+              <div><span className="eyebrow">YOUR PETS</span><h2>Your listings</h2></div>
+              <span className="dashboard-count">{listings.length}</span>
+            </div>
+            {loading ? <p className="empty-note">Loading your listings…</p> : listings.length ? (
+              <div className="dashboard-pet-list">
+                {listings.map((pet) => (
+                  <DashboardPetCard
+                    key={pet.id}
+                    pet={pet}
+                    managed
+                    onSelect={onSelectPet}
+                    onUpdateStatus={onUpdatePetStatus}
+                    onDelete={onDeletePet}
+                  />
+                ))}
+              </div>
+            ) : <p className="empty-note">You haven’t posted any pets yet.</p>}
+          </section>
+
+          <section className="dashboard-panel">
+            <div className="dashboard-section-heading">
+              <div><span className="eyebrow">BOOKMARKED</span><h2>Saved pets</h2></div>
+              <span className="dashboard-count">{savedPets.length}</span>
+            </div>
+            {loading ? <p className="empty-note">Loading saved pets…</p> : savedPets.length ? (
+              <div className="dashboard-pet-list">
+                {savedPets.map((pet) => <DashboardPetCard key={pet.id} pet={pet} onSelect={onSelectPet} />)}
+              </div>
+            ) : <p className="empty-note">Pets you save will appear here.</p>}
+          </section>
+        </div>
+      </div>
+
+      <section className="danger-zone">
+        <div><strong>Delete account</strong><p>Your pet listings and account details will be deleted. Your posts and comments will remain as “deleted_user”.</p></div>
+        <button className="button danger-button" onClick={onDeleteAccount}><Trash2 size={15} /> Delete my account</button>
+      </section>
+    </section>
+  );
+}
+
+function DashboardPetCard({
+  pet,
+  managed = false,
+  onSelect,
+  onUpdateStatus,
+  onDelete,
+}: {
+  pet: Pet;
+  managed?: boolean;
+  onSelect: (pet: Pet) => void;
+  onUpdateStatus?: (pet: Pet) => void;
+  onDelete?: (pet: Pet) => void;
+}) {
+  const taken = pet.status === "taken";
+  return (
+    <article className={`dashboard-pet ${taken ? "is-taken" : ""}`}>
+      <button className="dashboard-pet-info" onClick={() => onSelect(pet)} disabled={taken}>
+        <img src={pet.photos[0] || fallbackImages[pet.species]} alt="" />
+        <span><strong>{pet.name}</strong><small>{pet.breed} · {ageLabel(pet.ageMonths)} · {pet.city}</small></span>
+      </button>
+      <span className={`listing-status ${taken ? "taken" : ""}`}>{taken ? "Taken" : "Available"}</span>
+      {taken && pet.takenAt && <small className="expiry-note">Removed 24 hours after marking taken</small>}
+      {managed && (
+        <div className="dashboard-pet-actions">
+          <button className="button button-outline" onClick={() => onUpdateStatus?.(pet)}>{taken ? "Mark available" : "Mark taken"}</button>
+          <button className="delete-icon-button" onClick={() => onDelete?.(pet)} aria-label={`Delete ${pet.name} listing`}><Trash2 size={15} /></button>
+        </div>
       )}
     </article>
   );
@@ -604,10 +941,12 @@ function AuthModal({
                 <button type="button" className={accountType === "personal" ? "selected" : ""} onClick={() => setAccountType("personal")}>Personal</button>
                 <button type="button" className={accountType === "shelter" ? "selected" : ""} onClick={() => setAccountType("shelter")}>Shelter</button>
               </div>
-              <div className="form-row">
-                <label>First name<input name="firstName" required maxLength={80} autoComplete="given-name" /></label>
-                <label>Last name<input name="lastName" required maxLength={80} autoComplete="family-name" /></label>
-              </div>
+              {accountType === "personal" && (
+                <div className="form-row">
+                  <label>First name<input name="firstName" required maxLength={80} autoComplete="given-name" /></label>
+                  <label>Last name<input name="lastName" required maxLength={80} autoComplete="family-name" /></label>
+                </div>
+              )}
             </>
           )}
           <label>Email<input name="email" type="email" required autoComplete="email" /></label>
@@ -647,8 +986,32 @@ function PetFormModal({
 }: {
   user: CurrentUser;
   onClose: () => void;
-  onSubmit: (event: FormEvent<HTMLFormElement>) => void;
+  onSubmit: (data: FormData) => void;
 }) {
+  const [photoUrls, setPhotoUrls] = useState([""]);
+  const [photoFiles, setPhotoFiles] = useState<File[]>([]);
+  const [photoError, setPhotoError] = useState("");
+  const photoCount = photoUrls.filter((url) => url.trim()).length + photoFiles.length;
+
+  const submit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (photoCount < 1) {
+      setPhotoError("Add at least one photo using a URL or a file from your device.");
+      return;
+    }
+    if (photoCount > 10) {
+      setPhotoError("A pet listing can have at most ten photos.");
+      return;
+    }
+    const data = new FormData(event.currentTarget);
+    data.delete("photoUrls");
+    photoUrls.forEach((url) => {
+      if (url.trim()) data.append("photoUrls", url.trim());
+    });
+    photoFiles.forEach((file) => data.append("photoFiles", file));
+    void onSubmit(data);
+  };
+
   return (
     <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
       <section className="form-modal pet-form-modal" role="dialog" aria-modal="true" aria-labelledby="pet-form-title">
@@ -657,17 +1020,86 @@ function PetFormModal({
         <span className="eyebrow">{user.accountType === "shelter" ? "SHELTER LISTING" : "A NEW HOME AWAITS"}</span>
         <h2 id="pet-form-title">{user.accountType === "shelter" ? "Add a shelter pet" : "Post a pet for rehoming"}</h2>
         <p className="modal-intro">Your contact {user.accountType === "shelter" ? "shelter phone and address" : "phone number"} will be shown on this listing.</p>
-        <form className="auth-form" onSubmit={onSubmit}>
+        <form className="auth-form" onSubmit={submit}>
           <div className="form-row">
             <label>Pet name<input name="name" required maxLength={80} /></label>
-            <label>Pet type<select name="species" required><option>Dog</option><option>Cat</option><option>Rabbit</option><option>Other</option></select></label>
+            <label className="select-field">Pet type<select name="species" required><option>Dog</option><option>Cat</option><option>Rabbit</option><option>Other</option></select><ChevronDown size={15} /></label>
           </div>
           <div className="form-row">
             <label>Breed<input name="breed" required maxLength={100} /></label>
-            <label>Age in months<input name="ageMonths" type="number" min="0" max="1200" required /></label>
+            <label>Age in years<input name="ageYears" type="number" min="0" max="100" step="0.25" required /></label>
           </div>
           <label>City<input name="city" required maxLength={100} defaultValue={user.city} /></label>
-          <label>Photo URL <span className="optional">(optional)</span><input name="imageUrl" type="url" maxLength={2000} placeholder="https://…" /></label>
+          <div className="photo-input-section">
+            <div className="photo-input-heading">
+              <strong>Photos <span className="required-note">at least 1, up to 10</span></strong>
+              <button
+                type="button"
+                className="link-button"
+                disabled={photoCount >= 10}
+                onClick={() => {
+                  setPhotoUrls((current) => [...current, ""]);
+                  setPhotoError("");
+                }}
+              >
+                <Plus size={14} /> Add photo URL
+              </button>
+            </div>
+            {photoUrls.map((url, index) => (
+              <div className="photo-url-row" key={`url-${index}`}>
+                <input
+                  type="url"
+                  value={url}
+                  maxLength={2000}
+                  placeholder="https://…"
+                  aria-label={`Photo URL ${index + 1}`}
+                  onChange={(event) => {
+                    setPhotoUrls((current) => current.map((item, itemIndex) => itemIndex === index ? event.target.value : item));
+                    setPhotoError("");
+                  }}
+                />
+                {photoUrls.length > 1 && (
+                  <button type="button" className="delete-icon-button" onClick={() => setPhotoUrls((current) => current.filter((_, itemIndex) => itemIndex !== index))} aria-label={`Remove photo URL ${index + 1}`}>
+                    <X size={15} />
+                  </button>
+                )}
+              </div>
+            ))}
+            <label className="upload-field">
+              <Camera size={17} />
+              <span>Select photos from your device</span>
+              <small>{photoFiles.length} selected</small>
+              <input
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                multiple
+                onChange={(event) => {
+                  const incoming = Array.from(event.currentTarget.files ?? []);
+                  if (photoCount + incoming.length > 10) {
+                    setPhotoError("A pet listing can have at most ten photos.");
+                    event.currentTarget.value = "";
+                    return;
+                  }
+                  setPhotoFiles((current) => [...current, ...incoming]);
+                  setPhotoError("");
+                  event.currentTarget.value = "";
+                }}
+              />
+            </label>
+            {photoFiles.length > 0 && (
+              <ul className="selected-files">
+                {photoFiles.map((file, index) => (
+                  <li key={`${file.name}-${file.lastModified}-${index}`}>
+                    <span>{file.name}</span>
+                    <button type="button" className="delete-icon-button" onClick={() => setPhotoFiles((current) => current.filter((_, itemIndex) => itemIndex !== index))} aria-label={`Remove ${file.name}`}>
+                      <X size={14} />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {photoError && <p className="form-error" role="alert">{photoError}</p>}
+          </div>
           <label>About this pet<textarea name="description" rows={4} required maxLength={2400} placeholder="Personality, needs, and what kind of home would suit them…" /></label>
           <button className="button button-primary button-wide">Publish pet listing <ArrowRight size={16} /></button>
         </form>
@@ -687,11 +1119,24 @@ function PetDetailsModal({
   onClose: () => void;
   onFavorite: () => void;
 }) {
+  const photos = pet.photos.length ? pet.photos : [fallbackImages[pet.species]];
+  const [activePhoto, setActivePhoto] = useState(0);
+  useEffect(() => setActivePhoto(0), [pet.id]);
+
   return (
     <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
       <section className="pet-details-modal" role="dialog" aria-modal="true" aria-labelledby="pet-detail-title">
         <button className="modal-close" onClick={onClose} aria-label="Close pet details"><X size={19} /></button>
-        <img className="details-photo" src={pet.imageUrl || fallbackImages[pet.species]} alt={pet.name} />
+        <div className="details-gallery">
+          <img className="details-photo" src={photos[activePhoto]} alt={`${pet.name}, photo ${activePhoto + 1}`} />
+          {photos.length > 1 && (
+            <>
+              <button className="photo-nav photo-nav-previous" onClick={() => setActivePhoto((current) => (current - 1 + photos.length) % photos.length)} aria-label="Previous photo"><ChevronLeft size={20} /></button>
+              <button className="photo-nav photo-nav-next" onClick={() => setActivePhoto((current) => (current + 1) % photos.length)} aria-label="Next photo"><ChevronRight size={20} /></button>
+              <span className="photo-counter">{activePhoto + 1} / {photos.length}</span>
+            </>
+          )}
+        </div>
         <div className="details-content">
           <span className="eyebrow">{pet.source === "shelter" ? "FROM A LOCAL SHELTER" : "REHOMING WITH CARE"}</span>
           <h2 id="pet-detail-title">{pet.name}</h2>

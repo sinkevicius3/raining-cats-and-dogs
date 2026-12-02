@@ -21,8 +21,8 @@ erDiagram
     USER {
         ObjectId _id
         string accountType "personal or shelter"
-        string firstName
-        string lastName
+        string firstName "required for personal accounts"
+        string lastName "required for personal accounts"
         string email "unique, lowercase"
         string passwordHash "never returned by API"
         string city
@@ -48,8 +48,9 @@ erDiagram
         number ageMonths
         string city
         string description
-        string imageUrl
-        string status
+        array photos "one to ten photo URLs"
+        string status "available or taken"
+        date takenAt "expiry starts when taken"
     }
     FAVORITE {
         ObjectId userId
@@ -58,7 +59,8 @@ erDiagram
     }
     COMMUNITY_POST {
         ObjectId _id
-        ObjectId authorId
+        ObjectId authorId "null after account deletion"
+        string authorDisplayName "deleted_user after account deletion"
         string title
         string body
         date createdAt
@@ -66,7 +68,8 @@ erDiagram
     COMMENT {
         ObjectId _id
         ObjectId postId
-        ObjectId authorId
+        ObjectId authorId "null after account deletion"
+        string authorDisplayName "deleted_user after account deletion"
         string body
         date createdAt
     }
@@ -88,8 +91,9 @@ erDiagram
 
 ## Modeling decisions
 
-- Every account has a personal identity, email, password hash, city, and
-  required phone number. `accountType` controls which listings it may create.
+- Every account has email, password hash, city, and a required phone number.
+  Personal accounts require first/last names; shelters use their shelter
+  profile name instead. `accountType` controls which listings it may create.
 - A shelter account owns one `shelters` document. Shelter contact phone and
   street address live on that document; there is no `memberIds` array.
 - A `petListings` document is a shelter listing or a user's gift/rehoming
@@ -98,8 +102,13 @@ erDiagram
 - Favorite and post-like uniqueness is enforced with compound indexes:
   `(userId, petId)` and `(postId, userId)`.
 - Community comments and analytics outbox events are separate, growing
-  collections. Pet photos remain a URL in this prototype; production images
-  should use object storage.
+  collections. Pet photos are stored as URLs; uploaded development images live
+  in the local, Git-ignored `uploads/` directory.
+- Marking a pet taken hides it from public listings immediately. A worker
+  removes the listing and its uploaded photos 24 hours after `takenAt`.
+- Deleting an account removes its profile, shelter, pets, favorites, likes, and
+  analytics identity. Authored posts and comments remain with `authorId: null`
+  and `authorDisplayName: "deleted_user"`.
 - The MongoDB outbox worker forwards event IDs to ClickHouse. ClickHouse
   replaces duplicate event IDs after retries and is used for aggregate
   engagement reports, not operational pet/account records.

@@ -19,15 +19,21 @@ Open the Vite URL printed in the terminal. The API runs on port `3001` behind
 the Vite `/api` proxy. MongoDB, Redis, and ClickHouse ports are bound to
 localhost for development.
 
-- Register either a **personal** account or a **shelter** account. Both require
-  first/last name, email, password, city, and phone. Shelter accounts also add
-  a shelter name, street address, and public phone.
+- Register either a **personal** account or a **shelter** account. Personal
+  accounts require first/last name; shelter accounts use their shelter name
+  instead. Both account types require email, password, city, and phone.
 - Signed-in personal accounts can post pets for rehoming; shelter accounts can
   post shelter listings. Their respective contact phone (and shelter address)
-  is shown on the pet detail card.
+  is shown on the pet detail card. Listings accept up to ten photos by URL or
+  device upload (JPG, PNG, or WebP, up to 5 MB each). Uploaded images are stored
+  in the local `uploads/` folder.
+- The account dashboard lets users edit credentials, review their listings and
+  saved pets, mark a listing taken (it is removed after 24 hours), and delete
+  their account. Account deletion removes account data and listings; community
+  posts and comments remain attributed to `deleted_user`.
 - Signed-in users can create community posts, comment, like posts, and save
-  pets. Data is stored in MongoDB; login sessions and public read caches use
-  Redis.
+  pets. Authors can delete their own posts and comments. Data is stored in
+  MongoDB; login sessions and public read caches use Redis.
 - Pet views and favorite actions enter a MongoDB outbox and are delivered to
   ClickHouse. The home-page suggestions rank available pets with the least
   recent engagement. The outbox retries failed analytics writes.
@@ -40,6 +46,27 @@ To check the TypeScript and production frontend build:
 ```sh
 npm run build
 ```
+
+## What each database does
+
+- **MongoDB** stores accounts, shelter profiles, pet listings and photo URLs,
+  favorites, community posts/comments/likes, and the analytics outbox.
+- **Redis** stores HTTP-only login sessions and short-lived caches for public
+  pet and community responses.
+- **ClickHouse** stores pet-view/favorite events and supplies engagement counts
+  for the home-page recommendations.
+
+Check each local service independently:
+
+```sh
+docker compose exec mongo mongosh raining_cats_and_dogs --quiet --eval 'db.runCommand({ ping: 1 })'
+docker compose exec redis redis-cli PING
+docker compose exec clickhouse clickhouse-client --user rcd_app --password local-dev-only-change-me --query 'SELECT 1'
+```
+
+The ClickHouse command uses the example development password; if you changed
+`CLICKHOUSE_PASSWORD` in `.env`, use that value instead. To check the whole API
+connection set, open [http://localhost:3001/api/health](http://localhost:3001/api/health).
 
 To stop local data services, use `docker compose down`. Named volumes preserve
 data; use `docker compose down -v` only when intentionally clearing local

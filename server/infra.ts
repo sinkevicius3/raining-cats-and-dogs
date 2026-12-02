@@ -43,6 +43,19 @@ export async function connectInfrastructure() {
     PostLike.init(),
     AnalyticsOutbox.init(),
   ]);
+  const petsCollection = mongoose.connection.collection("petlistings");
+  const legacyPets = await petsCollection
+    .find({ photos: { $exists: false } }, { projection: { imageUrl: 1 } })
+    .toArray();
+  await Promise.all(
+    legacyPets.map((pet) => {
+      const photo = typeof pet.imageUrl === "string" ? pet.imageUrl : "";
+      return petsCollection.updateOne(
+        { _id: pet._id },
+        { $set: { photos: photo ? [photo] : [] }, $unset: { imageUrl: 1 } },
+      );
+    }),
+  );
   await redis.connect();
 
   const clickhouseConfig = {

@@ -1,5 +1,7 @@
 import "dotenv/config";
 import { randomUUID, createHash } from "node:crypto";
+import { mkdir, unlink } from "node:fs/promises";
+import path from "node:path";
 import bcrypt from "bcryptjs";
 import { RedisStore } from "connect-redis";
 import express, {
@@ -10,6 +12,7 @@ import express, {
   type Response,
 } from "express";
 import session from "express-session";
+import multer from "multer";
 import mongoose, { isValidObjectId, type Types } from "mongoose";
 import swaggerUi from "swagger-ui-express";
 import { z, ZodError } from "zod";
@@ -35,8 +38,16 @@ declare module "express-session" {
 
 const app = express();
 const port = Number(process.env.PORT ?? 3001);
+const uploadDirectory = path.resolve(process.env.UPLOAD_DIR ?? "uploads");
 const sessionSecret = process.env.SESSION_SECRET ?? "local-only-change-before-deploy";
 const sessionStore = new RedisStore({ client: redis, prefix: "rcd:session:" });
+const imageExtensions: Record<string, string> = {
+  "image/jpeg": ".jpg",
+  "image/png": ".png",
+  "image/webp": ".webp",
+};
+
+class UploadValidationError extends Error {}
 
 app.disable("x-powered-by");
 app.use(express.json({ limit: "256kb" }));
@@ -54,6 +65,24 @@ app.use(
     },
   }),
 );
+app.use("/uploads", express.static(uploadDirectory, { maxAge: "1d" }));
+
+const imageUpload = multer({
+  storage: multer.diskStorage({
+    destination: uploadDirectory,
+    filename: (_req, file, callback) => {
+      callback(null, `${randomUUID()}${imageExtensions[file.mimetype] ?? ".bin"}`);
+    },
+  }),
+  limits: { fileSize: 5 * 1024 * 1024, files: 10 },
+  fileFilter: (_req, file, callback) => {
+    if (!imageExtensions[file.mimetype]) {
+      callback(new UploadValidationError("Upload JPG, PNG, or WebP images only."));
+      return;
+    }
+    callback(null, true);
+  },
+});
 
 type AsyncHandler = (req: Request, res: Response, next: NextFunction) => Promise<unknown>;
 const route = (handler: AsyncHandler): RequestHandler => (req, res, next) => {
@@ -65,14 +94,29 @@ const requireAuth: RequestHandler = (req, res, next) => {
     res.status(401).json({ error: "Please sign in to continue." });
     return;
   }
-  next();
+  void User.exists({ _id: req.session.userId })
+    .then((exists) => {
+      if (exists) {
+        next();
+        return;
+      }
+      req.session.destroy((error) => {
+        if (error) {
+          next(error);
+          return;
+        }
+        res.clearCookie("connect.sid");
+        res.status(401).json({ error: "This account no longer exists. Please sign in again." });
+      });
+    })
+    .catch(next);
 };
 
 const registrationSchema = z
   .object({
     accountType: z.enum(["personal", "shelter"]),
-    firstName: z.string().trim().min(1).max(80),
-    lastName: z.string().trim().min(1).max(80),
+    firstName: z.string().trim().max(80).optional(),
+    lastName: z.string().trim().max(80).optional(),
     email: z.string().trim().email().max(254),
     password: z.string().min(8).max(100),
     city: z.string().trim().min(1).max(100),
@@ -82,6 +126,20 @@ const registrationSchema = z
     shelterPhone: z.string().trim().max(40).optional(),
   })
   .superRefine((value, context) => {
+    if (value.accountType === "personal") {
+      for (const [field, label] of [
+        ["firstName", "First name"],
+        ["lastName", "Last name"],
+      ] as const) {
+        if (!value[field]) {
+          context.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: [field],
+            message: `${label} is required for personal accounts.`,
+          });
+        }
+      }
+    }
     if (value.accountType === "shelter") {
       for (const [field, label] of [
         ["shelterName", "Shelter name"],
@@ -111,7 +169,46 @@ const petSchema = z.object({
   ageMonths: z.number().int().min(0).max(1200),
   city: z.string().trim().min(1).max(100),
   description: z.string().trim().min(1).max(2400),
-  imageUrl: z.union([z.string().url().max(2000), z.literal("")]).optional(),
+  photos: z
+    .array(
+      z.string().trim().min(1).max(2000).refine((value) => {
+        if (/^\/uploads\/[0-9a-f-]+\.(?:jpg|png|webp)$/i.test(value)) return true;
+        try {
+          return ["http:", "https:"].includes(new URL(value).protocol);
+        } catch {
+          return false;
+        }
+      }, "Each photo must be an HTTP(S) URL or an uploaded photo."),
+    )
+    .min(1)
+    .max(10),
+});
+
+const profileSchema = z
+  .object({
+    firstName: z.string().trim().max(80).optional(),
+    lastName: z.string().trim().max(80).optional(),
+    email: z.string().trim().email().max(254),
+    city: z.string().trim().min(1).max(100),
+    phone: z.string().trim().min(5).max(40),
+    shelterName: z.string().trim().max(140).optional(),
+    shelterAddress: z.string().trim().max(240).optional(),
+    shelterPhone: z.string().trim().max(40).optional(),
+    currentPassword: z.string().optional(),
+    newPassword: z.string().min(8).max(100).optional(),
+  })
+  .superRefine((value, context) => {
+    if (Boolean(value.currentPassword) !== Boolean(value.newPassword)) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["newPassword"],
+        message: "Enter both your current and new password to change it.",
+      });
+    }
+  });
+
+const petStatusSchema = z.object({
+  status: z.enum(["available", "taken"]),
 });
 
 const postSchema = z.object({
@@ -142,8 +239,9 @@ type PetRecord = PetListingRecord & {
   ageMonths: number;
   city: string;
   description: string;
-  imageUrl: string;
-  status: string;
+  photos: string[];
+  status: "available" | "taken";
+  takenAt: Date | null;
 };
 
 type PublicContact = {
@@ -153,11 +251,32 @@ type PublicContact = {
   type: "shelter" | "personal";
 };
 
-type PetDto = Omit<PetRecord, "_id" | "creatorId" | "shelterId" | "status" | "updatedAt"> & {
+type PetDto = Omit<PetRecord, "_id" | "creatorId" | "shelterId" | "updatedAt"> & {
   id: string;
   source: "shelter" | "gift";
   contact: PublicContact;
 };
+
+function getAccountName(user: {
+  accountType: "personal" | "shelter";
+  firstName: string;
+  lastName: string;
+}) {
+  return user.accountType === "shelter"
+    ? "Shelter"
+    : `${user.firstName} ${user.lastName}`.trim() || "Community member";
+}
+
+async function getDisplayName(user: {
+  _id: Types.ObjectId;
+  accountType: "personal" | "shelter";
+  firstName: string;
+  lastName: string;
+}) {
+  if (user.accountType === "personal") return getAccountName(user);
+  const shelter = await Shelter.findOne({ ownerUserId: user._id }).select("name").lean();
+  return shelter?.name ?? "Shelter";
+}
 
 function escapeRegex(value: string) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -274,11 +393,50 @@ async function presentPets(records: PetRecord[]): Promise<PetDto[]> {
       ageMonths: record.ageMonths,
       city: record.city,
       description: record.description,
-      imageUrl: record.imageUrl,
+      photos: record.photos,
+      status: record.status,
+      takenAt: record.takenAt,
       createdAt: record.createdAt,
       contact,
     };
   });
+}
+
+async function deleteUploadedPhotos(photos: string[]) {
+  const filenames = photos
+    .filter((photo) => photo.startsWith("/uploads/"))
+    .map((photo) => photo.slice("/uploads/".length))
+    .filter((filename) => /^[0-9a-f-]+\.(?:jpg|png|webp)$/i.test(filename));
+  await Promise.all(
+    filenames.map((filename) =>
+      unlink(path.join(uploadDirectory, filename)).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== "ENOENT") throw error;
+      }),
+    ),
+  );
+}
+
+async function removePetListings(records: PetRecord[]) {
+  if (!records.length) return;
+  const petIds = records.map((record) => record._id);
+  await Promise.all([
+    Favorite.deleteMany({ petId: { $in: petIds } }),
+    AnalyticsOutbox.deleteMany({ petId: { $in: petIds.map(String) } }),
+    deleteUploadedPhotos(records.flatMap((record) => record.photos)),
+    getClickHouse().command({
+      query: "ALTER TABLE pet_events DELETE WHERE petId IN {petIds:Array(String)}",
+      query_params: { petIds: petIds.map(String) },
+    }),
+  ]);
+  await PetListing.deleteMany({ _id: { $in: petIds } });
+  await invalidatePublicCaches();
+}
+
+async function expireTakenPets() {
+  const cutoff = new Date(Date.now() - 24 * 60 * 60 * 1000);
+  const expired = await PetListing.find({ status: "taken", takenAt: { $lte: cutoff } })
+    .lean<PetRecord[]>();
+  await removePetListings(expired);
 }
 
 let flushingAnalytics = false;
@@ -378,8 +536,8 @@ app.post(
     const passwordHash = await bcrypt.hash(input.password, 12);
     const user = await User.create({
       accountType: input.accountType,
-      firstName: input.firstName,
-      lastName: input.lastName,
+      firstName: input.firstName ?? "",
+      lastName: input.lastName ?? "",
       email: input.email.toLowerCase(),
       passwordHash,
       city: input.city,
@@ -442,6 +600,121 @@ app.post(
     res.clearCookie("connect.sid");
     res.sendStatus(204);
   }),
+);
+
+app.patch(
+  "/api/account/profile",
+  requireAuth,
+  route(async (req, res) => {
+    const input = profileSchema.parse(req.body);
+    const user = await User.findById(req.session.userId).select("+passwordHash");
+    if (!user) {
+      res.status(401).json({ error: "Please sign in again." });
+      return;
+    }
+
+    if (user.accountType === "personal" && (!input.firstName || !input.lastName)) {
+      res.status(400).json({ error: "First and last name are required for personal accounts." });
+      return;
+    }
+    if (
+      user.accountType === "shelter" &&
+      (!input.shelterName || !input.shelterAddress || !input.shelterPhone)
+    ) {
+      res.status(400).json({ error: "Shelter name, address, and public phone are required." });
+      return;
+    }
+    if (input.newPassword) {
+      if (!input.currentPassword || !(await bcrypt.compare(input.currentPassword, user.passwordHash))) {
+        res.status(400).json({ error: "Your current password is incorrect." });
+        return;
+      }
+      user.passwordHash = await bcrypt.hash(input.newPassword, 12);
+    }
+
+    user.firstName = user.accountType === "personal" ? input.firstName! : "";
+    user.lastName = user.accountType === "personal" ? input.lastName! : "";
+    user.email = input.email.toLowerCase();
+    user.city = input.city;
+    user.phone = input.phone;
+    await user.save();
+
+    if (user.accountType === "shelter") {
+      const shelter = await Shelter.findOne({ ownerUserId: user._id });
+      if (!shelter) {
+        res.status(409).json({ error: "This shelter account is missing its shelter profile." });
+        return;
+      }
+      shelter.name = input.shelterName!;
+      shelter.address = input.shelterAddress!;
+      shelter.city = input.city;
+      shelter.phone = input.shelterPhone!;
+      await shelter.save();
+    }
+
+    const authorDisplayName = await getDisplayName(user);
+    await Promise.all([
+      CommunityPost.updateMany({ authorId: user._id }, { $set: { authorDisplayName } }),
+      Comment.updateMany({ authorId: user._id }, { $set: { authorDisplayName } }),
+    ]);
+    await invalidatePublicCaches();
+    res.json({ user: await getAccount(String(user._id)) });
+  }),
+);
+
+app.delete(
+  "/api/account",
+  requireAuth,
+  route(async (req, res) => {
+    const user = await User.findById(req.session.userId);
+    if (!user) {
+      res.status(401).json({ error: "Please sign in again." });
+      return;
+    }
+
+    const listings = await PetListing.find({ creatorId: user._id }).lean<PetRecord[]>();
+    const actorId = String(user._id);
+    await getClickHouse().command({
+      query: "ALTER TABLE pet_events DELETE WHERE actorId = {actorId:String}",
+      query_params: { actorId },
+    });
+    await Promise.all([
+      CommunityPost.updateMany(
+        { authorId: user._id },
+        { $set: { authorId: null, authorDisplayName: "deleted_user" } },
+      ),
+      Comment.updateMany(
+        { authorId: user._id },
+        { $set: { authorId: null, authorDisplayName: "deleted_user" } },
+      ),
+      Favorite.deleteMany({ userId: user._id }),
+      PostLike.deleteMany({ userId: user._id }),
+      AnalyticsOutbox.deleteMany({ actorId }),
+    ]);
+    await removePetListings(listings);
+    await Shelter.deleteMany({ ownerUserId: user._id });
+    await user.deleteOne();
+    await invalidatePublicCaches();
+    await new Promise<void>((resolve, reject) => {
+      req.session.destroy((error) => (error ? reject(error) : resolve()));
+    });
+    res.clearCookie("connect.sid");
+    res.sendStatus(204);
+  }),
+);
+
+app.post(
+  "/api/uploads",
+  requireAuth,
+  imageUpload.array("photos", 10),
+  (req, res) => {
+    const files = req.files;
+    if (!Array.isArray(files) || files.length === 0) {
+      res.status(400).json({ error: "Select at least one photo to upload." });
+      return;
+    }
+    res.status(201).json({ photos: files.map((file) => `/uploads/${file.filename}`) });
+  },
 );
 
 app.get(
@@ -603,6 +876,38 @@ app.get(
   }),
 );
 
+app.get(
+  "/api/account/listings",
+  requireAuth,
+  route(async (req, res) => {
+    const records = await PetListing.find({ creatorId: req.session.userId })
+      .sort({ updatedAt: -1 })
+      .limit(100)
+      .lean<PetRecord[]>();
+    res.json({ pets: await presentPets(records) });
+  }),
+);
+
+app.get(
+  "/api/account/favorites",
+  requireAuth,
+  route(async (req, res) => {
+    const favorites = await Favorite.find({ userId: req.session.userId })
+      .sort({ createdAt: -1 })
+      .limit(100)
+      .lean();
+    const records = await PetListing.find({
+      _id: { $in: favorites.map((favorite) => favorite.petId) },
+      status: { $in: ["available", "taken"] },
+    }).lean<PetRecord[]>();
+    const byId = new Map((await presentPets(records)).map((pet) => [pet.id, pet]));
+    res.json({ pets: favorites.flatMap((favorite) => {
+      const pet = byId.get(String(favorite.petId));
+      return pet ? [pet] : [];
+    }) });
+  }),
+);
+
 app.put(
   "/api/pets/:petId/favorite",
   requireAuth,
@@ -654,20 +959,80 @@ app.delete(
   }),
 );
 
+app.patch(
+  "/api/pets/:petId/status",
+  requireAuth,
+  route(async (req, res) => {
+    if (!isValidObjectId(req.params.petId)) {
+      res.status(404).json({ error: "Pet listing not found." });
+      return;
+    }
+    const { status } = petStatusSchema.parse(req.body);
+    const pet = await PetListing.findOne({ _id: req.params.petId, creatorId: req.session.userId });
+    if (!pet) {
+      res.status(404).json({ error: "Pet listing not found." });
+      return;
+    }
+    pet.status = status;
+    pet.takenAt = status === "taken" ? pet.takenAt ?? new Date() : null;
+    await pet.save();
+    await invalidatePublicCaches();
+    const [presented] = await presentPets([pet.toObject() as PetRecord]);
+    res.json({ pet: presented });
+  }),
+);
+
+app.delete(
+  "/api/pets/:petId",
+  requireAuth,
+  route(async (req, res) => {
+    if (!isValidObjectId(req.params.petId)) {
+      res.status(404).json({ error: "Pet listing not found." });
+      return;
+    }
+    const pet = await PetListing.findOne({ _id: req.params.petId, creatorId: req.session.userId }).lean<PetRecord | null>();
+    if (!pet) {
+      res.status(404).json({ error: "Pet listing not found." });
+      return;
+    }
+    await removePetListings([pet]);
+    res.sendStatus(204);
+  }),
+);
+
 async function presentPosts(userId?: string) {
   const records = await CommunityPost.find().sort({ createdAt: -1 }).limit(50).lean();
   const postIds = records.map((post) => post._id);
-  const authorIds = [...new Set(records.map((post) => String(post.authorId)))];
-  const [users, comments, likes] = await Promise.all([
-    User.find({ _id: { $in: authorIds } }).select("firstName lastName accountType").lean(),
+  const [comments, likes] = await Promise.all([
     Comment.find({ postId: { $in: postIds } }).sort({ createdAt: 1 }).lean(),
     PostLike.find({ postId: { $in: postIds } }).select("postId userId").lean(),
   ]);
-  const commentAuthorIds = [...new Set(comments.map((comment) => String(comment.authorId)))];
-  const commentAuthors = await User.find({ _id: { $in: commentAuthorIds } })
-    .select("firstName lastName")
+  const authorIds = [
+    ...new Set([
+      ...records.flatMap((post) => (post.authorId ? [String(post.authorId)] : [])),
+      ...comments.flatMap((comment) => (comment.authorId ? [String(comment.authorId)] : [])),
+    ]),
+  ];
+  const users = await User.find({ _id: { $in: authorIds } })
+    .select("firstName lastName accountType")
     .lean();
-  const userById = new Map([...users, ...commentAuthors].map((user) => [String(user._id), user]));
+  const shelterOwnerIds = users
+    .filter((user) => user.accountType === "shelter")
+    .map((user) => user._id);
+  const shelters = await Shelter.find({ ownerUserId: { $in: shelterOwnerIds } })
+    .select("ownerUserId name")
+    .lean();
+  const userById = new Map(users.map((user) => [String(user._id), user]));
+  const shelterNameByOwnerId = new Map(shelters.map((shelter) => [String(shelter.ownerUserId), shelter.name]));
+  const displayName = (authorId: Types.ObjectId | null | undefined, snapshot: string) => {
+    if (snapshot) return snapshot;
+    if (!authorId) return "deleted_user";
+    const author = userById.get(String(authorId));
+    if (!author) return "deleted_user";
+    return author.accountType === "shelter"
+      ? shelterNameByOwnerId.get(String(authorId)) ?? "Shelter"
+      : `${author.firstName} ${author.lastName}`.trim() || "Community member";
+  };
   const commentsByPost = new Map<string, typeof comments>();
   for (const comment of comments) {
     const key = String(comment.postId);
@@ -680,7 +1045,7 @@ async function presentPosts(userId?: string) {
   }
 
   return records.map((post) => {
-    const author = userById.get(String(post.authorId));
+    const author = post.authorId ? userById.get(String(post.authorId)) : undefined;
     const postLikes = likesByPost.get(String(post._id)) ?? [];
     return {
       id: String(post._id),
@@ -688,18 +1053,19 @@ async function presentPosts(userId?: string) {
       body: post.body,
       createdAt: post.createdAt,
       author: {
-        name: author ? `${author.firstName} ${author.lastName}` : "Community member",
+        name: displayName(post.authorId, post.authorDisplayName),
         accountType: author?.accountType ?? "personal",
       },
+      ownedByMe: Boolean(userId && String(post.authorId) === userId),
       likeCount: postLikes.length,
       likedByMe: userId ? postLikes.some((like) => String(like.userId) === userId) : false,
       comments: (commentsByPost.get(String(post._id)) ?? []).map((comment) => {
-        const commenter = userById.get(String(comment.authorId));
         return {
           id: String(comment._id),
           body: comment.body,
-          author: commenter ? `${commenter.firstName} ${commenter.lastName}` : "Community member",
+          author: displayName(comment.authorId, comment.authorDisplayName),
           createdAt: comment.createdAt,
+          ownedByMe: Boolean(userId && String(comment.authorId) === userId),
         };
       }),
     };
@@ -729,7 +1095,16 @@ app.post(
   requireAuth,
   route(async (req, res) => {
     const input = postSchema.parse(req.body);
-    const post = await CommunityPost.create({ ...input, authorId: req.session.userId });
+    const author = await User.findById(req.session.userId);
+    if (!author) {
+      res.status(401).json({ error: "Please sign in again." });
+      return;
+    }
+    const post = await CommunityPost.create({
+      ...input,
+      authorId: author._id,
+      authorDisplayName: await getDisplayName(author),
+    });
     await invalidatePublicCaches();
     await queueAnalytics("community_post_created", req.session.userId);
     res.status(201).json({ id: String(post._id) });
@@ -750,9 +1125,15 @@ app.post(
       res.status(404).json({ error: "Post not found." });
       return;
     }
+    const author = await User.findById(req.session.userId);
+    if (!author) {
+      res.status(401).json({ error: "Please sign in again." });
+      return;
+    }
     const comment = await Comment.create({
       postId: post._id,
-      authorId: req.session.userId,
+      authorId: author._id,
+      authorDisplayName: await getDisplayName(author),
       body: input.body,
     });
     await invalidatePublicCaches();
@@ -797,9 +1178,65 @@ app.delete(
   }),
 );
 
+app.delete(
+  "/api/community/posts/:postId",
+  requireAuth,
+  route(async (req, res) => {
+    if (!isValidObjectId(req.params.postId)) {
+      res.status(404).json({ error: "Post not found." });
+      return;
+    }
+    const post = await CommunityPost.findOne({
+      _id: req.params.postId,
+      authorId: req.session.userId,
+    });
+    if (!post) {
+      res.status(404).json({ error: "Post not found." });
+      return;
+    }
+    await Promise.all([
+      Comment.deleteMany({ postId: post._id }),
+      PostLike.deleteMany({ postId: post._id }),
+      post.deleteOne(),
+    ]);
+    await invalidatePublicCaches();
+    res.sendStatus(204);
+  }),
+);
+
+app.delete(
+  "/api/community/posts/:postId/comments/:commentId",
+  requireAuth,
+  route(async (req, res) => {
+    if (!isValidObjectId(req.params.postId) || !isValidObjectId(req.params.commentId)) {
+      res.status(404).json({ error: "Comment not found." });
+      return;
+    }
+    const result = await Comment.deleteOne({
+      _id: req.params.commentId,
+      postId: req.params.postId,
+      authorId: req.session.userId,
+    });
+    if (!result.deletedCount) {
+      res.status(404).json({ error: "Comment not found." });
+      return;
+    }
+    await invalidatePublicCaches();
+    res.sendStatus(204);
+  }),
+);
+
 const errorHandler: ErrorRequestHandler = (error, _req, res, _next) => {
   if (error instanceof ZodError) {
     res.status(400).json({ error: error.issues[0]?.message ?? "Invalid request." });
+    return;
+  }
+  if (error instanceof multer.MulterError) {
+    res.status(400).json({ error: error.message });
+    return;
+  }
+  if (error instanceof UploadValidationError) {
+    res.status(400).json({ error: error.message });
     return;
   }
   if (error && typeof error === "object" && "code" in error && error.code === 11000) {
@@ -816,6 +1253,7 @@ async function start() {
     throw new Error("SESSION_SECRET must be set in production.");
   }
   await connectInfrastructure();
+  await mkdir(uploadDirectory, { recursive: true });
   app.listen(port, "0.0.0.0", () => {
     console.log(`Raining Cats and Dogs API listening on http://localhost:${port}`);
   });
@@ -823,6 +1261,11 @@ async function start() {
     void flushAnalytics().catch((error) => console.error("Analytics worker failed:", error));
   }, 3000);
   worker.unref();
+  const takenPetCleanup = setInterval(() => {
+    void expireTakenPets().catch((error) => console.error("Taken pet cleanup failed:", error));
+  }, 60_000);
+  takenPetCleanup.unref();
+  void expireTakenPets().catch((error) => console.error("Taken pet cleanup failed:", error));
 }
 
 void start().catch(async (error) => {

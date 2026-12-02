@@ -25,7 +25,10 @@ export type Pet = {
   ageMonths: number;
   city: string;
   description: string;
-  imageUrl: string;
+  photos: string[];
+  status: "available" | "taken";
+  takenAt: string | null;
+  createdAt: string;
   contact: {
     name: string;
     phone: string;
@@ -43,6 +46,7 @@ export type CommunityPost = {
     name: string;
     accountType: AccountType;
   };
+  ownedByMe: boolean;
   likeCount: number;
   likedByMe: boolean;
   comments: {
@@ -50,12 +54,13 @@ export type CommunityPost = {
     body: string;
     author: string;
     createdAt: string;
+    ownedByMe: boolean;
   }[];
 };
 
 export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
-  if (init.body && !headers.has("Content-Type")) {
+  if (init.body && !(init.body instanceof FormData) && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
   const response = await fetch(`/api${path}`, {

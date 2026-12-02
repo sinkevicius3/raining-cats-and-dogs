@@ -3,8 +3,8 @@ import { model, Schema, type InferSchemaType, type Types } from "mongoose";
 const userSchema = new Schema(
   {
     accountType: { type: String, enum: ["personal", "shelter"], required: true },
-    firstName: { type: String, required: true, trim: true, maxlength: 80 },
-    lastName: { type: String, required: true, trim: true, maxlength: 80 },
+    firstName: { type: String, default: "", trim: true, maxlength: 80 },
+    lastName: { type: String, default: "", trim: true, maxlength: 80 },
     email: { type: String, required: true, lowercase: true, trim: true },
     passwordHash: { type: String, required: true, select: false },
     city: { type: String, required: true, trim: true, maxlength: 100 },
@@ -37,12 +37,21 @@ const petListingSchema = new Schema(
     ageMonths: { type: Number, required: true, min: 0, max: 1200 },
     city: { type: String, required: true, trim: true, maxlength: 100 },
     description: { type: String, required: true, trim: true, maxlength: 2400 },
-    imageUrl: { type: String, default: "" },
-    status: { type: String, enum: ["available", "adopted", "withdrawn"], default: "available" },
+    photos: {
+      type: [String],
+      required: true,
+      validate: {
+        validator: (photos: string[]) => photos.length >= 1 && photos.length <= 10,
+        message: "A pet listing must have between one and ten photos.",
+      },
+    },
+    status: { type: String, enum: ["available", "taken"], default: "available" },
+    takenAt: { type: Date, default: null },
   },
   { timestamps: true },
 );
 petListingSchema.index({ status: 1, source: 1, species: 1, city: 1, ageMonths: 1, createdAt: -1 });
+petListingSchema.index({ status: 1, takenAt: 1 });
 export type PetListingRecord = InferSchemaType<typeof petListingSchema> & {
   _id: Types.ObjectId;
   createdAt: Date;
@@ -59,7 +68,8 @@ favoriteSchema.index({ userId: 1, petId: 1 }, { unique: true });
 
 const communityPostSchema = new Schema(
   {
-    authorId: { type: Schema.Types.ObjectId, ref: "User", required: true },
+    authorId: { type: Schema.Types.ObjectId, ref: "User", default: null },
+    authorDisplayName: { type: String, default: "" },
     title: { type: String, required: true, trim: true, maxlength: 180 },
     body: { type: String, required: true, trim: true, maxlength: 4000 },
   },
@@ -69,7 +79,8 @@ const communityPostSchema = new Schema(
 const commentSchema = new Schema(
   {
     postId: { type: Schema.Types.ObjectId, ref: "CommunityPost", required: true },
-    authorId: { type: Schema.Types.ObjectId, ref: "User", required: true },
+    authorId: { type: Schema.Types.ObjectId, ref: "User", default: null },
+    authorDisplayName: { type: String, default: "" },
     body: { type: String, required: true, trim: true, maxlength: 2000 },
   },
   { timestamps: true },
