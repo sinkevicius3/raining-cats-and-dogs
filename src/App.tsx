@@ -19,7 +19,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { api, type AccountType, type CommunityPost, type CurrentUser, type Pet } from "./api";
+import { api, type AccountType, type CommunityPost, type CurrentUser, type Pagination, type Pet } from "./api";
 
 type Page = "home" | "shelter" | "gift" | "community" | "account";
 type AuthMode = "login" | "register";
@@ -28,8 +28,15 @@ type PetFilters = {
   city: string;
   species: string;
   minAgeYears: string;
+  minAgeMonths: string;
   maxAgeYears: string;
+  maxAgeMonths: string;
 };
+
+const petPageSize = 16;
+const communityPageSize = 4;
+const yearOptions = Array.from({ length: 101 }, (_, index) => index);
+const monthOptions = Array.from({ length: 12 }, (_, index) => index);
 
 const fallbackImages: Record<Pet["species"], string> = {
   Dog: "https://images.unsplash.com/photo-1552053831-71594a27632d?auto=format&fit=crop&w=900&q=85",
@@ -39,25 +46,107 @@ const fallbackImages: Record<Pet["species"], string> = {
 };
 
 function ageLabel(months: number) {
-  if (months < 12) return `${months} months`;
+  if (months < 12) return `${months} ${months === 1 ? "month" : "months"}`;
   const years = Math.floor(months / 12);
   const extraMonths = months % 12;
   return extraMonths ? `${years} yr ${extraMonths} mo` : `${years} ${years === 1 ? "year" : "years"}`;
+}
+
+function AgeSelect({
+  unit,
+  value,
+  onChange,
+  ariaLabel,
+  includeAny = true,
+  name,
+  required = false,
+}: {
+  unit: "years" | "months";
+  value: string;
+  onChange: (value: string) => void;
+  ariaLabel: string;
+  includeAny?: boolean;
+  name?: string;
+  required?: boolean;
+}) {
+  const options = unit === "years" ? yearOptions : monthOptions;
+  return (
+    <label className="age-select-shell">
+      <select
+        aria-label={ariaLabel}
+        name={name}
+        value={value}
+        required={required}
+        onChange={(event) => onChange(event.target.value)}
+      >
+        {includeAny && <option value="">Any {unit}</option>}
+        {options.map((count) => (
+          <option value={count} key={count}>
+            {count} {unit === "years" ? (count === 1 ? "year" : "years") : (count === 1 ? "month" : "months")}
+          </option>
+        ))}
+      </select>
+      <ChevronDown size={13} aria-hidden="true" />
+    </label>
+  );
+}
+
+function PageControls({
+  page,
+  totalPages,
+  onChange,
+  label,
+}: {
+  page: number;
+  totalPages: number;
+  onChange: (page: number) => void;
+  label: string;
+}) {
+  if (totalPages <= 1) return null;
+  return (
+    <nav className="page-controls" aria-label={`${label} pages`}>
+      <button className="button button-outline" disabled={page <= 1} onClick={() => onChange(page - 1)}>
+        <ChevronLeft size={16} /> Previous
+      </button>
+      <span>Page {page} of {totalPages}</span>
+      <button className="button button-outline" disabled={page >= totalPages} onClick={() => onChange(page + 1)}>
+        Next <ChevronRight size={16} />
+      </button>
+    </nav>
+  );
 }
 
 function App() {
   const [page, setPage] = useState<Page>("home");
   const [user, setUser] = useState<CurrentUser | null>(null);
   const [pets, setPets] = useState<Pet[]>([]);
+  const [petPage, setPetPage] = useState(1);
+  const [petPagination, setPetPagination] = useState<Pagination>({
+    page: 1,
+    pageSize: petPageSize,
+    totalItems: 0,
+    totalPages: 0,
+  });
+  const [petReload, setPetReload] = useState(0);
   const [suggestions, setSuggestions] = useState<Pet[]>([]);
   const [posts, setPosts] = useState<CommunityPost[]>([]);
+  const [communityPage, setCommunityPage] = useState(1);
+  const [communityPagination, setCommunityPagination] = useState<Pagination>({
+    page: 1,
+    pageSize: communityPageSize,
+    totalItems: 0,
+    totalPages: 0,
+  });
+  const [communityReload, setCommunityReload] = useState(0);
   const [favorites, setFavorites] = useState<Set<string>>(new Set());
   const [filters, setFilters] = useState<PetFilters>({
     search: "",
     city: "",
     species: "All pets",
     minAgeYears: "",
+    minAgeMonths: "",
     maxAgeYears: "",
+    maxAgeMonths: "",
   });
   const [authMode, setAuthMode] = useState<AuthMode | null>(null);
   const [petFormOpen, setPetFormOpen] = useState(false);
@@ -65,6 +154,7 @@ function App() {
   const [error, setError] = useState("");
   const [toast, setToast] = useState("");
   const [loadingPets, setLoadingPets] = useState(true);
+  const [loadingPosts, setLoadingPosts] = useState(true);
   const [myListings, setMyListings] = useState<Pet[]>([]);
   const [savedPets, setSavedPets] = useState<Pet[]>([]);
   const [loadingDashboard, setLoadingDashboard] = useState(false);
@@ -78,6 +168,11 @@ function App() {
     window.setTimeout(() => setToast(""), 2600);
   };
   const changePage = (next: Page) => {
+    if (page !== next && next === "community") setLoadingPosts(true);
+    if (page !== next && (next === "shelter" || next === "gift")) {
+      setLoadingPets(true);
+      setPetPage(1);
+    }
     setPage(next);
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
@@ -104,21 +199,34 @@ function App() {
             : filters.species;
       query.set("species", species);
     }
-    if (filters.minAgeYears) query.set("minAgeMonths", String(Math.round(Number(filters.minAgeYears) * 12)));
-    if (filters.maxAgeYears) query.set("maxAgeMonths", String(Math.round(Number(filters.maxAgeYears) * 12)));
+    if (filters.minAgeYears || filters.minAgeMonths) {
+      query.set("minAgeMonths", String((Number(filters.minAgeYears) || 0) * 12 + (Number(filters.minAgeMonths) || 0)));
+    }
+    if (filters.maxAgeYears || filters.maxAgeMonths) {
+      query.set("maxAgeMonths", String((Number(filters.maxAgeYears) || 0) * 12 + (Number(filters.maxAgeMonths) || 0)));
+    }
+    query.set("page", String(petPage));
+    query.set("pageSize", String(petPageSize));
     return query.toString();
-  }, [page, filters]);
+  }, [page, filters, petPage]);
 
   useEffect(() => {
     let active = true;
+    setLoadingPets(true);
     const timer = window.setTimeout(() => {
-      setLoadingPets(true);
-      void api<{ pets: Pet[] }>(`/pets${queryString ? `?${queryString}` : ""}`)
-        .then(({ pets: nextPets }) => {
-          if (active) setPets(nextPets);
+      void api<{ pets: Pet[]; pagination: Pagination }>(`/pets?${queryString}`)
+        .then(({ pets: nextPets, pagination }) => {
+          if (active) {
+            setPets(nextPets);
+            setPetPagination(pagination);
+          }
         })
         .catch((cause: unknown) => {
-          if (active) setError(cause instanceof Error ? cause.message : "Could not load pets.");
+          if (active) {
+            setPets([]);
+            setPetPagination({ page: 1, pageSize: petPageSize, totalItems: 0, totalPages: 0 });
+            setError(cause instanceof Error ? cause.message : "Could not load pets.");
+          }
         })
         .finally(() => {
           if (active) setLoadingPets(false);
@@ -128,7 +236,7 @@ function App() {
       active = false;
       window.clearTimeout(timer);
     };
-  }, [queryString]);
+  }, [queryString, petReload]);
 
   useEffect(() => {
     void api<{ pets: Pet[] }>("/pets/suggestions")
@@ -137,10 +245,31 @@ function App() {
   }, []);
 
   useEffect(() => {
-    void api<{ posts: CommunityPost[] }>("/community/posts")
-      .then(({ posts: nextPosts }) => setPosts(nextPosts))
-      .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : "Could not load community posts."));
-  }, [user?.id]);
+    if (page !== "community") return;
+    let active = true;
+    setLoadingPosts(true);
+    const query = new URLSearchParams({ page: String(communityPage), pageSize: String(communityPageSize) });
+    void api<{ posts: CommunityPost[]; pagination: Pagination }>(`/community/posts?${query}`)
+      .then(({ posts: nextPosts, pagination }) => {
+        if (!active) return;
+        setPosts(nextPosts);
+        setCommunityPagination(pagination);
+        if (pagination.page !== communityPage) setCommunityPage(pagination.page);
+      })
+      .catch((cause: unknown) => {
+        if (active) {
+          setPosts([]);
+          setCommunityPagination({ page: 1, pageSize: communityPageSize, totalItems: 0, totalPages: 0 });
+          setError(cause instanceof Error ? cause.message : "Could not load community posts.");
+        }
+      })
+      .finally(() => {
+        if (active) setLoadingPosts(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [communityPage, communityReload, page, user?.id]);
 
   useEffect(() => {
     if (!user) {
@@ -176,10 +305,25 @@ function App() {
     };
   }, [page, user?.id]);
 
-  const updateFilters = (partial: Partial<PetFilters>) =>
+  const updateFilters = (partial: Partial<PetFilters>) => {
+    setLoadingPets(true);
+    setPetPage(1);
+    setPetReload((current) => current + 1);
     setFilters((current) => ({ ...current, ...partial }));
+  };
+
+  const changePetPage = (nextPage: number) => {
+    setLoadingPets(true);
+    setPetPage(nextPage);
+  };
+
+  const changeCommunityPage = (nextPage: number) => {
+    setLoadingPosts(true);
+    setCommunityPage(nextPage);
+  };
 
   const onAuthenticated = (currentUser: CurrentUser, mode: AuthMode) => {
+    setLoadingPosts(true);
     setUser(currentUser);
     setAuthMode(null);
     setError("");
@@ -190,6 +334,7 @@ function App() {
   const logout = async () => {
     try {
       await api<void>("/auth/logout", { method: "POST" });
+      setLoadingPosts(true);
       setUser(null);
       notify("You have signed out.");
     } catch (cause) {
@@ -242,7 +387,7 @@ function App() {
       name: String(data.get("name") ?? ""),
       species: String(data.get("species") ?? ""),
       breed: String(data.get("breed") ?? ""),
-      ageMonths: Math.round(Number(data.get("ageYears")) * 12),
+      ageMonths: Number(data.get("ageYears")) * 12 + Number(data.get("ageMonths")),
       city: String(data.get("city") ?? ""),
       description: String(data.get("description") ?? ""),
     };
@@ -267,7 +412,9 @@ function App() {
         city: "",
         species: "All pets",
         minAgeYears: "",
+        minAgeMonths: "",
         maxAgeYears: "",
+        maxAgeMonths: "",
       }));
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not create the pet listing.");
@@ -284,16 +431,17 @@ function App() {
         body: JSON.stringify({ title: data.get("title"), body: data.get("body") }),
       });
       form.reset();
-      await refreshPosts();
+      setCommunityPage(1);
+      refreshPosts();
       notify("Your post is live.");
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not publish the post.");
     }
   };
 
-  async function refreshPosts() {
-    const { posts: nextPosts } = await api<{ posts: CommunityPost[] }>("/community/posts");
-    setPosts(nextPosts);
+  function refreshPosts() {
+    setLoadingPosts(true);
+    setCommunityReload((current) => current + 1);
   }
 
   const addComment = async (event: FormEvent<HTMLFormElement>, postId: string) => {
@@ -306,7 +454,7 @@ function App() {
         body: JSON.stringify({ body: data.get("body") }),
       });
       form.reset();
-      await refreshPosts();
+      refreshPosts();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not add your comment.");
     }
@@ -321,7 +469,7 @@ function App() {
       await api<void>(`/community/posts/${post.id}/like`, {
         method: post.likedByMe ? "DELETE" : "PUT",
       });
-      await refreshPosts();
+      refreshPosts();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not update the post.");
     }
@@ -346,6 +494,7 @@ function App() {
       setMyListings((current) => current.map((item) => item.id === pet.id ? updatedPet : item));
       setSavedPets((current) => current.map((item) => item.id === pet.id ? updatedPet : item));
       if (status === "taken") setPets((current) => current.filter((item) => item.id !== pet.id));
+      setPetReload((current) => current + 1);
       await refreshDashboard();
       notify(status === "taken" ? "Marked as taken. It will be removed in 24 hours." : "Your listing is available again.");
       void api<{ pets: Pet[] }>("/pets/suggestions").then(({ pets: next }) => setSuggestions(next));
@@ -367,6 +516,7 @@ function App() {
       });
       setPets((current) => current.filter((item) => item.id !== pet.id));
       setSuggestions((current) => current.filter((item) => item.id !== pet.id));
+      setPetReload((current) => current + 1);
       notify("Pet listing deleted.");
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not delete this listing.");
@@ -393,9 +543,7 @@ function App() {
         if (field instanceof HTMLInputElement) field.value = "";
       }
       notify("Your account details have been updated.");
-      void refreshPosts().catch((cause: unknown) =>
-        setError(cause instanceof Error ? cause.message : "Could not refresh community posts."),
-      );
+      refreshPosts();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not update your account.");
     }
@@ -410,7 +558,7 @@ function App() {
       setFavorites(new Set());
       setMyListings([]);
       setSavedPets([]);
-      await refreshPosts();
+      refreshPosts();
       notify("Your account has been deleted.");
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not delete your account.");
@@ -421,7 +569,7 @@ function App() {
     if (!window.confirm("Delete this post and its comments?")) return;
     try {
       await api<void>(`/community/posts/${post.id}`, { method: "DELETE" });
-      await refreshPosts();
+      refreshPosts();
       notify("Your post has been deleted.");
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not delete this post.");
@@ -432,7 +580,7 @@ function App() {
     if (!window.confirm("Delete this comment?")) return;
     try {
       await api<void>(`/community/posts/${postId}/comments/${commentId}`, { method: "DELETE" });
-      await refreshPosts();
+      refreshPosts();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not delete this comment.");
     }
@@ -504,7 +652,7 @@ function App() {
               <SectionHeading
                 eyebrow="A LITTLE EXTRA LOVE"
                 title="Waiting for their person"
-                note="Suggestions are based on recent pet views and favorites."
+                note="Each detail view counts, and favorites carry extra weight."
                 actionLabel="Browse pets"
                 onAction={() => changePage("shelter")}
               />
@@ -528,12 +676,32 @@ function App() {
               <label className="filter-field"><Search size={16} /><input value={filters.search} onChange={(event) => updateFilters({ search: event.target.value })} placeholder="Name, breed, or city" aria-label="Search pets" /></label>
               <label className="filter-field"><MapPin size={16} /><input value={filters.city} onChange={(event) => updateFilters({ city: event.target.value })} placeholder="Any city" aria-label="Filter by city" /></label>
               <label className="filter-select"><select value={filters.species} onChange={(event) => updateFilters({ species: event.target.value })} aria-label="Filter by pet type"><option>All pets</option><option>Dogs</option><option>Cats</option><option>Small pets</option><option>Other</option></select><ChevronDown size={15} /></label>
-              <label className="age-filter"><span>Age from</span><input aria-label="Minimum age in years" type="number" min="0" max="100" step="0.25" value={filters.minAgeYears} placeholder="Any" onChange={(event) => updateFilters({ minAgeYears: event.target.value })} /><small>yr</small></label>
-              <label className="age-filter"><span>Age to</span><input aria-label="Maximum age in years" type="number" min="0" max="100" step="0.25" value={filters.maxAgeYears} placeholder="Any" onChange={(event) => updateFilters({ maxAgeYears: event.target.value })} /><small>yr</small></label>
-              <span className="result-count">{pets.length} pets</span>
+              <div className="age-filter">
+                <span>Age from</span>
+                <div className="age-select-pair">
+                  <AgeSelect unit="years" value={filters.minAgeYears} onChange={(value) => updateFilters({ minAgeYears: value })} ariaLabel="Minimum age, years" />
+                  <AgeSelect unit="months" value={filters.minAgeMonths} onChange={(value) => updateFilters({ minAgeMonths: value })} ariaLabel="Minimum age, months" />
+                </div>
+              </div>
+              <div className="age-filter">
+                <span>Age to</span>
+                <div className="age-select-pair">
+                  <AgeSelect unit="years" value={filters.maxAgeYears} onChange={(value) => updateFilters({ maxAgeYears: value })} ariaLabel="Maximum age, years" />
+                  <AgeSelect unit="months" value={filters.maxAgeMonths} onChange={(value) => updateFilters({ maxAgeMonths: value })} ariaLabel="Maximum age, months" />
+                </div>
+              </div>
+              <span className="result-count">{loadingPets ? "Updating…" : `${petPagination.totalItems} pets`}</span>
             </div>
             {loadingPets ? <p className="empty-note">Finding pets…</p> : pets.length ? (
-              <PetGrid pets={pets} favorites={favorites} onFavorite={toggleFavorite} onSelect={openPet} />
+              <>
+                <PetGrid pets={pets} favorites={favorites} onFavorite={toggleFavorite} onSelect={openPet} />
+                <PageControls
+                  page={petPagination.page}
+                  totalPages={petPagination.totalPages}
+                  onChange={changePetPage}
+                  label="Pet listings"
+                />
+              </>
             ) : (
               <div className="empty-state"><PawPrint size={28} /><h2>No pets found</h2><p>Try changing a filter, or check back soon for new listings.</p></div>
             )}
@@ -556,21 +724,31 @@ function App() {
             ) : (
               <div className="sign-in-prompt"><span><ShieldCheck size={18} /> Sign in to post or join the conversation.</span><button className="button button-primary" onClick={() => openAuth("login")}>Log in</button></div>
             )}
-            <div className="community-list">
-              {posts.map((post) => (
-                <CommunityCard
-                  key={post.id}
-                  post={post}
-                  user={user}
-                  onLogin={() => openAuth("login")}
-                  onLike={() => void toggleLike(post)}
-                  onComment={(event) => void addComment(event, post.id)}
-                  onDeletePost={() => void deletePost(post)}
-                  onDeleteComment={(commentId) => void deleteComment(post.id, commentId)}
+            {loadingPosts ? <p className="empty-note">Loading conversations…</p> : (
+              <>
+                <div className="community-list">
+                  {posts.map((post) => (
+                    <CommunityCard
+                      key={post.id}
+                      post={post}
+                      user={user}
+                      onLogin={() => openAuth("login")}
+                      onLike={() => void toggleLike(post)}
+                      onComment={(event) => void addComment(event, post.id)}
+                      onDeletePost={() => void deletePost(post)}
+                      onDeleteComment={(commentId) => void deleteComment(post.id, commentId)}
+                    />
+                  ))}
+                  {!posts.length && <p className="empty-note">No discussions yet. Start the first one.</p>}
+                </div>
+                <PageControls
+                  page={communityPagination.page}
+                  totalPages={communityPagination.totalPages}
+                  onChange={changeCommunityPage}
+                  label="Community posts"
                 />
-              ))}
-              {!posts.length && <p className="empty-note">No discussions yet. Start the first one.</p>}
-            </div>
+              </>
+            )}
           </section>
         )}
         {page === "account" && user && (
@@ -991,6 +1169,8 @@ function PetFormModal({
   const [photoUrls, setPhotoUrls] = useState([""]);
   const [photoFiles, setPhotoFiles] = useState<File[]>([]);
   const [photoError, setPhotoError] = useState("");
+  const [ageYears, setAgeYears] = useState("0");
+  const [ageMonths, setAgeMonths] = useState("0");
   const photoCount = photoUrls.filter((url) => url.trim()).length + photoFiles.length;
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
@@ -1027,7 +1207,29 @@ function PetFormModal({
           </div>
           <div className="form-row">
             <label>Breed<input name="breed" required maxLength={100} /></label>
-            <label>Age in years<input name="ageYears" type="number" min="0" max="100" step="0.25" required /></label>
+            <div className="age-picker-field">
+              <span>Age</span>
+              <div className="age-select-pair">
+                <AgeSelect
+                  unit="years"
+                  value={ageYears}
+                  onChange={setAgeYears}
+                  ariaLabel="Pet age, years"
+                  includeAny={false}
+                  name="ageYears"
+                  required
+                />
+                <AgeSelect
+                  unit="months"
+                  value={ageMonths}
+                  onChange={setAgeMonths}
+                  ariaLabel="Pet age, months"
+                  includeAny={false}
+                  name="ageMonths"
+                  required
+                />
+              </div>
+            </div>
           </div>
           <label>City<input name="city" required maxLength={100} defaultValue={user.city} /></label>
           <div className="photo-input-section">

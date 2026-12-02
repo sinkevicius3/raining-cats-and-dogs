@@ -9,7 +9,7 @@
     "dev:web": "vite --host 0.0.0.0",
     "build": "tsc -b && tsc --noEmit -p tsconfig.server.json && vite build",
     "preview": "vite preview --host 0.0.0.0",
-    "seed": "tsx server/seed.ts"
+    "seed:demo": "tsx server/seed.ts"
   },
   "dependencies": {
     "@clickhouse/client": "^1.10.1",

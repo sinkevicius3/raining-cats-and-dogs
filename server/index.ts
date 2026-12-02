@@ -227,6 +227,13 @@ const listQuerySchema = z.object({
   q: z.string().trim().max(100).optional(),
   minAgeMonths: z.coerce.number().int().min(0).max(1200).optional(),
   maxAgeMonths: z.coerce.number().int().min(0).max(1200).optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(16),
+});
+
+const communityQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(20).default(4),
 });
 
 type PetRecord = PetListingRecord & {
@@ -736,38 +743,52 @@ app.get(
 
     const filters = parsed.data;
     const version = await cacheVersion("cache:version:pets");
-    const cacheKey = `cache:pets:${version}:${createHash("sha1").update(JSON.stringify(filters)).digest("hex")}`;
-    const cached = await readCache<PetDto[]>(cacheKey);
+    const cacheKey = `cache:pets:v2:${version}:${createHash("sha1").update(JSON.stringify(filters)).digest("hex")}`;
+    const cached = await readCache<{
+      pets: PetDto[];
+      pagination: { page: number; pageSize: number; totalItems: number; totalPages: number };
+    }>(cacheKey);
     if (cached) {
-      res.json({ pets: cached });
+      res.json(cached);
       return;
     }
 
+    const { page: requestedPage, pageSize, ...petFilters } = filters;
     const filter = {
       status: "available",
-      ...(filters.source ? { source: filters.source } : {}),
-      ...(filters.species ? { species: filters.species } : {}),
-      ...(filters.city ? { city: { $regex: escapeRegex(filters.city), $options: "i" } } : {}),
-      ...(filters.q
+      ...(petFilters.source ? { source: petFilters.source } : {}),
+      ...(petFilters.species ? { species: petFilters.species } : {}),
+      ...(petFilters.city ? { city: { $regex: escapeRegex(petFilters.city), $options: "i" } } : {}),
+      ...(petFilters.q
         ? {
             $or: ["name", "breed", "city"].map((field) => ({
-              [field]: { $regex: escapeRegex(filters.q!), $options: "i" },
+              [field]: { $regex: escapeRegex(petFilters.q!), $options: "i" },
             })),
           }
         : {}),
-      ...(filters.minAgeMonths !== undefined || filters.maxAgeMonths !== undefined
+      ...(petFilters.minAgeMonths !== undefined || petFilters.maxAgeMonths !== undefined
         ? {
             ageMonths: {
-              ...(filters.minAgeMonths !== undefined ? { $gte: filters.minAgeMonths } : {}),
-              ...(filters.maxAgeMonths !== undefined ? { $lte: filters.maxAgeMonths } : {}),
+              ...(petFilters.minAgeMonths !== undefined ? { $gte: petFilters.minAgeMonths } : {}),
+              ...(petFilters.maxAgeMonths !== undefined ? { $lte: petFilters.maxAgeMonths } : {}),
             },
           }
         : {}),
     };
-    const records = await PetListing.find(filter).sort({ createdAt: -1 }).limit(100).lean<PetRecord[]>();
-    const result = await presentPets(records);
-    await writeCache(cacheKey, result, 45);
-    res.json({ pets: result });
+    const totalItems = await PetListing.countDocuments(filter);
+    const totalPages = Math.ceil(totalItems / pageSize);
+    const page = Math.min(requestedPage, Math.max(1, totalPages));
+    const records = await PetListing.find(filter)
+      .sort({ createdAt: -1, _id: -1 })
+      .skip((page - 1) * pageSize)
+      .limit(pageSize)
+      .lean<PetRecord[]>();
+    const response = {
+      pets: await presentPets(records),
+      pagination: { page, pageSize, totalItems, totalPages },
+    };
+    await writeCache(cacheKey, response, 45);
+    res.json(response);
   }),
 );
 
@@ -1000,8 +1021,15 @@ app.delete(
   }),
 );
 
-async function presentPosts(userId?: string) {
-  const records = await CommunityPost.find().sort({ createdAt: -1 }).limit(50).lean();
+async function presentPosts(userId: string | undefined, requestedPage: number, pageSize: number) {
+  const totalItems = await CommunityPost.countDocuments();
+  const totalPages = Math.ceil(totalItems / pageSize);
+  const page = Math.min(requestedPage, Math.max(1, totalPages));
+  const records = await CommunityPost.find()
+    .sort({ createdAt: -1, _id: -1 })
+    .skip((page - 1) * pageSize)
+    .limit(pageSize)
+    .lean();
   const postIds = records.map((post) => post._id);
   const [comments, likes] = await Promise.all([
     Comment.find({ postId: { $in: postIds } }).sort({ createdAt: 1 }).lean(),
@@ -1044,7 +1072,7 @@ async function presentPosts(userId?: string) {
     likesByPost.set(key, [...(likesByPost.get(key) ?? []), like]);
   }
 
-  return records.map((post) => {
+  const posts = records.map((post) => {
     const author = post.authorId ? userById.get(String(post.authorId)) : undefined;
     const postLikes = likesByPost.get(String(post._id)) ?? [];
     return {
@@ -1070,23 +1098,28 @@ async function presentPosts(userId?: string) {
       }),
     };
   });
+  return { posts, pagination: { page, pageSize, totalItems, totalPages } };
 }
 
 app.get(
   "/api/community/posts",
   route(async (req, res) => {
-    const version = await cacheVersion("cache:version:community");
-    const cacheKey = `cache:community:${version}`;
-    if (!req.session.userId) {
-      const cached = await readCache<Awaited<ReturnType<typeof presentPosts>>>(cacheKey);
-      if (cached) {
-        res.json({ posts: cached });
-        return;
-      }
+    const parsed = communityQuerySchema.safeParse(req.query);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message ?? "Invalid community page." });
+      return;
     }
-    const posts = await presentPosts(req.session.userId);
-    if (!req.session.userId) await writeCache(cacheKey, posts, 30);
-    res.json({ posts });
+    const { page, pageSize } = parsed.data;
+    const version = await cacheVersion("cache:version:community");
+    const cacheKey = `cache:community:${version}:${req.session.userId ?? "guest"}:${page}:${pageSize}`;
+    const cached = await readCache<Awaited<ReturnType<typeof presentPosts>>>(cacheKey);
+    if (cached) {
+      res.json(cached);
+      return;
+    }
+    const response = await presentPosts(req.session.userId, page, pageSize);
+    await writeCache(cacheKey, response, 30);
+    res.json(response);
   }),
 );
 

@@ -105,8 +105,10 @@ export const openApiSpec = {
           { name: "city", in: "query", schema: { type: "string" } },
           { name: "minAgeMonths", in: "query", schema: { type: "integer", minimum: 0 } },
           { name: "maxAgeMonths", in: "query", schema: { type: "integer", minimum: 0 } },
+          { name: "page", in: "query", schema: { type: "integer", minimum: 1, default: 1 } },
+          { name: "pageSize", in: "query", schema: { type: "integer", minimum: 1, maximum: 100, default: 16 } },
         ],
-        responses: { "200": { description: "Pet listings" } },
+        responses: { "200": { description: "Pet listings and pagination metadata; Redis caches each page." } },
       },
       post: {
         tags: ["Pets"],
@@ -177,7 +179,15 @@ export const openApiSpec = {
       },
     },
     "/community/posts": {
-      get: { tags: ["Community"], summary: "List community posts and comments", responses: { "200": { description: "Community feed" } } },
+      get: {
+        tags: ["Community"],
+        summary: "List a page of community posts and comments",
+        parameters: [
+          { name: "page", in: "query", schema: { type: "integer", minimum: 1, default: 1 } },
+          { name: "pageSize", in: "query", schema: { type: "integer", minimum: 1, maximum: 20, default: 4 } },
+        ],
+        responses: { "200": { description: "Four posts per page by default, with pagination metadata and a Redis-cached response." } },
+      },
       post: {
         tags: ["Community"],
         summary: "Create a community post",

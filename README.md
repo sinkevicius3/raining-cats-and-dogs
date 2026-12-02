@@ -11,7 +11,7 @@ Requirements: Node.js 20+ and Docker Compose.
 cp .env.example .env
 npm install
 docker compose up -d
-npm run seed
+npm run seed:demo
 npm run dev
 ```
 
@@ -40,6 +40,21 @@ localhost for development.
 - Swagger UI is available at [http://localhost:3001/api/docs](http://localhost:3001/api/docs).
 - The developer-only MongoDB model diagram and collection notes are in
   [docs/mongodb-data-model.md](docs/mongodb-data-model.md), not in the public UI.
+- Pet age is entered and filtered with separate year and month selectors.
+- Pet browsing uses 16 listings per page and community uses four posts per
+  page. Redis caches these page responses so revisiting a page can reuse them.
+
+`npm run seed:demo` **replaces all Raining Cats & Dogs application data** in the
+local MongoDB database and ClickHouse event table. It also clears this app's
+Redis cache/session keys and removes uploaded photos associated with existing
+listings. It seeds 10 demo accounts, 100 shelter pets, 100 rehoming pets, and
+50 community posts, with comments, likes, saved pets, and engagement events.
+The photo URLs use real Unsplash and Pexels pet photos. Use this only when
+resetting local development data.
+
+Demo sign-in: `person1@example.test` or `shelter1@example.test`, password
+`demo-password-123`. Other demo accounts follow the same `personN` and
+`shelterN` pattern.
 
 To check the TypeScript and production frontend build:
 
@@ -54,7 +69,9 @@ npm run build
 - **Redis** stores HTTP-only login sessions and short-lived caches for public
   pet and community responses.
 - **ClickHouse** stores pet-view/favorite events and supplies engagement counts
-  for the home-page recommendations.
+  for home-page recommendations. A pet detail open counts as one view; a
+  favorite counts as three engagement points. The four lowest-scoring available
+  pets are suggested.
 
 Check each local service independently:
 
