@@ -1,616 +1,504 @@
-import { useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import {
-  ArrowDownRight,
   ArrowRight,
-  ArrowUpRight,
-  BadgeCheck,
   Check,
   ChevronDown,
-  Clock3,
-  Database,
   Heart,
+  LogIn,
   MapPin,
-  Menu,
   MessageCircle,
   PawPrint,
+  Plus,
   Search,
   Send,
   ShieldCheck,
-  SlidersHorizontal,
-  Sparkles,
   X,
 } from "lucide-react";
+import { api, type AccountType, type CommunityPost, type CurrentUser, type Pet } from "./api";
 
-type Page = "home" | "shelters" | "rehoming" | "community" | "model";
-type PetSource = "Shelter" | "Community";
-type Pet = {
-  id: string;
-  name: string;
-  species: "Dog" | "Cat" | "Rabbit";
-  breed: string;
-  ageMonths: number;
-  ageLabel: string;
+type Page = "home" | "shelter" | "gift" | "community";
+type AuthMode = "login" | "register";
+type PetFilters = {
+  search: string;
   city: string;
-  source: PetSource;
-  image: string;
-  summary: string;
-  views: number;
-  favorites: number;
-  contactName: string;
-  contactDetail: string;
-  badge?: string;
-};
-type CommunityPost = {
-  id: number;
-  author: string;
-  initials: string;
-  role: string;
-  time: string;
-  title: string;
-  body: string;
-  likes: number;
-  comments: string[];
-  color: string;
+  species: string;
+  age: string;
 };
 
-const photo = (id: string, width = 900) =>
-  `https://images.unsplash.com/${id}?auto=format&fit=crop&w=${width}&q=85`;
+const fallbackImages: Record<Pet["species"], string> = {
+  Dog: "https://images.unsplash.com/photo-1552053831-71594a27632d?auto=format&fit=crop&w=900&q=85",
+  Cat: "https://images.unsplash.com/photo-1573865526739-10659fec78a5?auto=format&fit=crop&w=900&q=85",
+  Rabbit: "https://images.unsplash.com/photo-1585110396000-c9ffd4e4b308?auto=format&fit=crop&w=900&q=85",
+  Other: "https://images.unsplash.com/photo-1537151608828-ea2b11777ee8?auto=format&fit=crop&w=900&q=85",
+};
 
-const pets: Pet[] = [
-  {
-    id: "poppy",
-    name: "Poppy",
-    species: "Dog",
-    breed: "Golden retriever mix",
-    ageMonths: 18,
-    ageLabel: "1.5 years",
-    city: "Vilnius",
-    source: "Shelter",
-    image: photo("photo-1552053831-71594a27632d"),
-    summary:
-      "A sunny, gentle soul who thinks every walk is the best walk. Poppy is learning her leash manners and already knows how to make a whole room smile.",
-    views: 21,
-    favorites: 2,
-    contactName: "Rūta at Tails & Trails",
-    contactDetail: "Tails & Trails Shelter",
-    badge: "Needs a little love",
-  },
-  {
-    id: "miso",
-    name: "Miso",
-    species: "Cat",
-    breed: "Tabby",
-    ageMonths: 9,
-    ageLabel: "9 months",
-    city: "Kaunas",
-    source: "Community",
-    image: photo("photo-1573865526739-10659fec78a5"),
-    summary:
-      "Curious, chatty, and very serious about lap time. Miso is looking for a calm home where she can settle in and be your tiny shadow.",
-    views: 34,
-    favorites: 4,
-    contactName: "Eglė",
-    contactDetail: "Rehoming with a caring family",
-  },
-  {
-    id: "juniper",
-    name: "Juniper",
-    species: "Dog",
-    breed: "Whippet mix",
-    ageMonths: 30,
-    ageLabel: "2.5 years",
-    city: "Vilnius",
-    source: "Shelter",
-    image: photo("photo-1518717758536-85ae29035b6d"),
-    summary:
-      "A soft-hearted couch enthusiast with a playful streak. Juniper would love a home with a cozy spot in the sun and a person to call her own.",
-    views: 18,
-    favorites: 1,
-    contactName: "Mantas at Homeward Bound",
-    contactDetail: "Homeward Bound Shelter",
-    badge: "Overlooked friend",
-  },
-  {
-    id: "teddy",
-    name: "Teddy",
-    species: "Rabbit",
-    breed: "Lop-eared rabbit",
-    ageMonths: 14,
-    ageLabel: "1 year",
-    city: "Klaipėda",
-    source: "Community",
-    image: photo("photo-1585110396000-c9ffd4e4b308"),
-    summary:
-      "A sweet, quiet companion who loves fresh greens and a bit of room to explore. Teddy is litter-trained and used to gentle handling.",
-    views: 11,
-    favorites: 0,
-    contactName: "Austėja",
-    contactDetail: "Rehoming with a caring family",
-    badge: "New to the board",
-  },
-  {
-    id: "olive",
-    name: "Olive",
-    species: "Cat",
-    breed: "Domestic shorthair",
-    ageMonths: 42,
-    ageLabel: "3.5 years",
-    city: "Šiauliai",
-    source: "Shelter",
-    image: photo("photo-1514888286974-6c03e2ca1dba"),
-    summary:
-      "Olive is a calm little observer who warms up with a slow blink and a sunny windowsill. She'd make a lovely companion in a quieter home.",
-    views: 28,
-    favorites: 3,
-    contactName: "Ieva at Whisker Way",
-    contactDetail: "Whisker Way Shelter",
-  },
-  {
-    id: "benny",
-    name: "Benny",
-    species: "Dog",
-    breed: "Terrier mix",
-    ageMonths: 7,
-    ageLabel: "7 months",
-    city: "Kaunas",
-    source: "Shelter",
-    image: photo("photo-1583337130417-3346a1be7dee"),
-    summary:
-      "Benny brings puppy energy, a lot of curiosity, and an impressive collection of squeaky toys. He's ready to learn all about family life.",
-    views: 42,
-    favorites: 8,
-    contactName: "Rūta at Tails & Trails",
-    contactDetail: "Tails & Trails Shelter",
-  },
-  {
-    id: "suki",
-    name: "Suki",
-    species: "Cat",
-    breed: "Calico",
-    ageMonths: 24,
-    ageLabel: "2 years",
-    city: "Vilnius",
-    source: "Community",
-    image: photo("photo-1495360010541-f48722b34f7d"),
-    summary:
-      "A bright, affectionate cat who likes a little playtime followed by a very long nap. Suki is being rehomed with her favorite blanket.",
-    views: 16,
-    favorites: 1,
-    contactName: "Lukas",
-    contactDetail: "Rehoming with a caring family",
-  },
-  {
-    id: "milo",
-    name: "Milo",
-    species: "Dog",
-    breed: "Mixed breed",
-    ageMonths: 60,
-    ageLabel: "5 years",
-    city: "Panevėžys",
-    source: "Shelter",
-    image: photo("photo-1517423440428-a5a00ad493e8"),
-    summary:
-      "Milo is a steady, friendly companion who enjoys easy strolls and being near his people. He's happiest when life is kind and unhurried.",
-    views: 9,
-    favorites: 0,
-    contactName: "Tomas at Second Chance",
-    contactDetail: "Second Chance Shelter",
-    badge: "Needs a little love",
-  },
-];
+function ageLabel(months: number) {
+  if (months < 12) return `${months} months`;
+  const years = Math.floor(months / 12);
+  const extraMonths = months % 12;
+  return extraMonths ? `${years} yr ${extraMonths} mo` : `${years} ${years === 1 ? "year" : "years"}`;
+}
 
-const startingPosts: CommunityPost[] = [
-  {
-    id: 1,
-    author: "Gabija M.",
-    initials: "GM",
-    role: "Cat parent · 2 years",
-    time: "2 hours ago",
-    title: "Any tips for helping a kitten settle in?",
-    body:
-      "We brought home our little rescue yesterday and she's still hiding under the sofa. I know it takes time, but what helped your cats feel safe in a new place?",
-    likes: 18,
-    comments: [
-      "Give her one quiet room to start with, and let her come to you. A worn T-shirt nearby can help too. — Monika",
-      "Treats just outside the hiding spot worked wonders for ours. You're doing great by giving her time! — Paulius",
-    ],
-    color: "lavender",
-  },
-  {
-    id: 2,
-    author: "Dovydas K.",
-    initials: "DK",
-    role: "Dog dad · 6 months",
-    time: "Yesterday",
-    title: "Our first week with a shelter dog 🐾",
-    body:
-      "One week with Nala and we're already a little family. The decompression rule was so helpful — slower walks, no visitors, and lots of naps.",
-    likes: 32,
-    comments: ["This made my day. Give Nala a little hello from us! — Gabija"],
-    color: "peach",
-  },
-];
-
-const navItems: { id: Page; label: string }[] = [
-  { id: "shelters", label: "Shelter pets" },
-  { id: "rehoming", label: "Rehoming" },
-  { id: "community", label: "Community" },
-];
-
-const collectionCards = [
-  {
-    name: "users",
-    icon: "01",
-    description: "People and account details",
-    fields: ["firstName · string", "email · unique", "city · string", "passwordHash · private"],
-    refs: ["_id → favorites.userId", "_id → comments.authorId"],
-    tone: "mint",
-  },
-  {
-    name: "shelters",
-    icon: "02",
-    description: "Verified shelter profiles",
-    fields: ["name · string", "city · string", "memberIds · ObjectId[]", "verified · boolean"],
-    refs: ["memberIds → users._id", "_id → petListings.shelterId"],
-    tone: "blue",
-  },
-  {
-    name: "petListings",
-    icon: "03",
-    description: "One collection for every pet",
-    fields: ["name · string", "source · shelter | user", "ageMonths · number", "photos · embedded[]"],
-    refs: ["shelterId → shelters._id", "ownerUserId → users._id"],
-    tone: "peach",
-  },
-  {
-    name: "favorites",
-    icon: "04",
-    description: "A user's saved pets",
-    fields: ["userId · ObjectId", "petId · ObjectId", "createdAt · date", "unique(userId, petId)"],
-    refs: ["userId → users._id", "petId → petListings._id"],
-    tone: "rose",
-  },
-  {
-    name: "adoptionApplications",
-    icon: "05",
-    description: "Adoption interest and progress",
-    fields: ["applicantId · ObjectId", "petId · ObjectId", "status · enum", "history · embedded[]"],
-    refs: ["applicantId → users._id", "petId → petListings._id"],
-    tone: "blue",
-  },
-  {
-    name: "communityPosts",
-    icon: "06",
-    description: "Advice, stories, and questions",
-    fields: ["authorId · ObjectId", "title · string", "body · string", "tags · string[]"],
-    refs: ["authorId → users._id", "_id → comments.postId"],
-    tone: "mint",
-  },
-  {
-    name: "comments",
-    icon: "07",
-    description: "Replies stay easy to paginate",
-    fields: ["postId · ObjectId", "authorId · ObjectId", "body · string", "parentCommentId · optional"],
-    refs: ["postId → communityPosts._id", "authorId → users._id"],
-    tone: "peach",
-  },
-  {
-    name: "postLikes",
-    icon: "08",
-    description: "One like per person and post",
-    fields: ["userId · ObjectId", "postId · ObjectId", "createdAt · date", "unique(userId, postId)"],
-    refs: ["userId → users._id", "postId → communityPosts._id"],
-    tone: "rose",
-  },
-  {
-    name: "conversations",
-    icon: "09",
-    description: "Private pet enquiry threads",
-    fields: ["participantIds · ObjectId[]", "petId · optional", "updatedAt · date", "messages · separate collection"],
-    refs: ["participantIds → users._id", "petId → petListings._id"],
-    tone: "blue",
-  },
-  {
-    name: "messages",
-    icon: "10",
-    description: "Paginated conversation messages",
-    fields: ["conversationId · ObjectId", "senderId · ObjectId", "body · string", "createdAt · date"],
-    refs: ["conversationId → conversations._id", "senderId → users._id"],
-    tone: "mint",
-  },
-  {
-    name: "analyticsOutbox",
-    icon: "11",
-    description: "Reliable events for ClickHouse",
-    fields: ["eventId · string", "eventName · string", "targetId · ObjectId", "deliveryState · enum"],
-    refs: ["worker forwards events → ClickHouse"],
-    tone: "peach",
-  },
-];
+function ageRange(value: string) {
+  if (value === "Under 1 year") return { minAgeMonths: 0, maxAgeMonths: 11 };
+  if (value === "1–3 years") return { minAgeMonths: 12, maxAgeMonths: 36 };
+  if (value === "3+ years") return { minAgeMonths: 37 };
+  return {};
+}
 
 function App() {
   const [page, setPage] = useState<Page>("home");
-  const [search, setSearch] = useState("");
-  const [cityFilter, setCityFilter] = useState("");
-  const [speciesFilter, setSpeciesFilter] = useState("All pets");
-  const [ageFilter, setAgeFilter] = useState("Any age");
-  const [favorites, setFavorites] = useState<Set<string>>(new Set(["olive"]));
+  const [user, setUser] = useState<CurrentUser | null>(null);
+  const [pets, setPets] = useState<Pet[]>([]);
+  const [suggestions, setSuggestions] = useState<Pet[]>([]);
+  const [posts, setPosts] = useState<CommunityPost[]>([]);
+  const [favorites, setFavorites] = useState<Set<string>>(new Set());
+  const [filters, setFilters] = useState<PetFilters>({
+    search: "",
+    city: "",
+    species: "All pets",
+    age: "Any age",
+  });
+  const [authMode, setAuthMode] = useState<AuthMode | null>(null);
+  const [petFormOpen, setPetFormOpen] = useState(false);
   const [selectedPet, setSelectedPet] = useState<Pet | null>(null);
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [posts, setPosts] = useState(startingPosts);
-  const [likedPosts, setLikedPosts] = useState<Set<number>>(new Set());
-  const [activeComment, setActiveComment] = useState<number | null>(null);
-  const [commentText, setCommentText] = useState("");
-  const [newPost, setNewPost] = useState("");
+  const [error, setError] = useState("");
   const [toast, setToast] = useState("");
+  const [loadingPets, setLoadingPets] = useState(true);
 
-  const orderedPets = useMemo(
-    () =>
-      [...pets].sort(
-        (a, b) =>
-          a.views +
-          a.favorites * 3 -
-          (b.views + b.favorites * 3),
-      ),
-    [],
-  );
-  const visiblePets = useMemo(
-    () =>
-      pets.filter((pet) => {
-        const matchesPage =
-          page === "shelters"
-            ? pet.source === "Shelter"
-            : page === "rehoming"
-              ? pet.source === "Community"
-              : true;
-        const term = search.trim().toLowerCase();
-        const matchesSearch =
-          !term ||
-          [pet.name, pet.breed, pet.city].some((value) =>
-            value.toLowerCase().includes(term),
-          );
-        const matchesCity =
-          !cityFilter ||
-          pet.city.toLowerCase().includes(cityFilter.toLowerCase());
-        const matchesSpecies =
-          speciesFilter === "All pets" ||
-          (speciesFilter === "Small pets"
-            ? pet.species === "Rabbit"
-            : pet.species === speciesFilter.slice(0, -1));
-        const matchesAge =
-          ageFilter === "Any age" ||
-          (ageFilter === "Under 1 year" && pet.ageMonths < 12) ||
-          (ageFilter === "1–3 years" && pet.ageMonths >= 12 && pet.ageMonths <= 36) ||
-          (ageFilter === "3+ years" && pet.ageMonths > 36);
-        return matchesPage && matchesSearch && matchesCity && matchesSpecies && matchesAge;
-      }),
-    [page, search, cityFilter, speciesFilter, ageFilter],
-  );
-
-  const navigate = (nextPage: Page) => {
-    setPage(nextPage);
-    setMobileMenuOpen(false);
-    if (nextPage === "shelters" || nextPage === "rehoming") {
-      setSearch("");
-      setCityFilter("");
-      setSpeciesFilter("All pets");
-      setAgeFilter("Any age");
-    }
-    window.scrollTo({ top: 0, behavior: "smooth" });
+  const openAuth = (mode: AuthMode) => {
+    setError("");
+    setAuthMode(mode);
   };
-
-  const toggleFavorite = (id: string) => {
-    setFavorites((current) => {
-      const updated = new Set(current);
-      if (updated.has(id)) updated.delete(id);
-      else updated.add(id);
-      return updated;
-    });
-  };
-
-  const showToast = (message: string) => {
+  const notify = (message: string) => {
     setToast(message);
     window.setTimeout(() => setToast(""), 2600);
   };
-
-  const submitSearch = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    setPage("shelters");
+  const changePage = (next: Page) => {
+    setPage(next);
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
-  const submitPost = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (!newPost.trim()) return;
-    const post: CommunityPost = {
-      id: Date.now(),
-      author: "You",
-      initials: "Y",
-      role: "Community member",
-      time: "Just now",
-      title: newPost.trim(),
-      body: "Your post is live. The GoodHood community is here to help.",
-      likes: 0,
-      comments: [],
-      color: "mint",
+  useEffect(() => {
+    void api<{ user: CurrentUser | null }>("/auth/me")
+      .then(({ user: currentUser }) => setUser(currentUser))
+      .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : "Could not load your account."));
+  }, []);
+
+  const queryString = useMemo(() => {
+    const query = new URLSearchParams();
+    if (page === "shelter") query.set("source", "shelter");
+    if (page === "gift") query.set("source", "gift");
+    if (filters.search.trim()) query.set("q", filters.search.trim());
+    if (filters.city.trim()) query.set("city", filters.city.trim());
+    if (filters.species !== "All pets") {
+      const species = filters.species === "Small pets"
+        ? "Rabbit"
+        : filters.species === "Dogs"
+          ? "Dog"
+          : filters.species === "Cats"
+            ? "Cat"
+            : filters.species;
+      query.set("species", species);
+    }
+    for (const [key, value] of Object.entries(ageRange(filters.age))) {
+      query.set(key, String(value));
+    }
+    return query.toString();
+  }, [page, filters]);
+
+  useEffect(() => {
+    let active = true;
+    const timer = window.setTimeout(() => {
+      setLoadingPets(true);
+      void api<{ pets: Pet[] }>(`/pets${queryString ? `?${queryString}` : ""}`)
+        .then(({ pets: nextPets }) => {
+          if (active) setPets(nextPets);
+        })
+        .catch((cause: unknown) => {
+          if (active) setError(cause instanceof Error ? cause.message : "Could not load pets.");
+        })
+        .finally(() => {
+          if (active) setLoadingPets(false);
+        });
+    }, 140);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
     };
-    setPosts((current) => [post, ...current]);
-    setNewPost("");
-    showToast("Your post is up. Thanks for being here!");
+  }, [queryString]);
+
+  useEffect(() => {
+    void api<{ pets: Pet[] }>("/pets/suggestions")
+      .then(({ pets: nextPets }) => setSuggestions(nextPets))
+      .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : "Could not load suggestions."));
+  }, []);
+
+  useEffect(() => {
+    void api<{ posts: CommunityPost[] }>("/community/posts")
+      .then(({ posts: nextPosts }) => setPosts(nextPosts))
+      .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : "Could not load community posts."));
+  }, [user?.id]);
+
+  useEffect(() => {
+    if (!user) {
+      setFavorites(new Set());
+      return;
+    }
+    void api<{ petIds: string[] }>("/favorites")
+      .then(({ petIds }) => setFavorites(new Set(petIds)))
+      .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : "Could not load saved pets."));
+  }, [user?.id]);
+
+  const updateFilters = (partial: Partial<PetFilters>) =>
+    setFilters((current) => ({ ...current, ...partial }));
+
+  const onAuthenticated = (currentUser: CurrentUser, mode: AuthMode) => {
+    setUser(currentUser);
+    setAuthMode(null);
+    setError("");
+    notify(mode === "register" ? "Welcome to Raining Cats & Dogs!" : "You're signed in.");
+    if (mode === "register" && currentUser.accountType === "personal") setPetFormOpen(true);
   };
 
-  const submitComment = (event: FormEvent<HTMLFormElement>, postId: number) => {
-    event.preventDefault();
-    if (!commentText.trim()) return;
-    setPosts((current) =>
-      current.map((post) =>
-        post.id === postId
-          ? { ...post, comments: [...post.comments, `${commentText.trim()} — You`] }
-          : post,
-      ),
-    );
-    setCommentText("");
-    setActiveComment(null);
+  const logout = async () => {
+    try {
+      await api<void>("/auth/logout", { method: "POST" });
+      setUser(null);
+      notify("You have signed out.");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not sign out.");
+    }
   };
+
+  const toggleFavorite = async (pet: Pet) => {
+    if (!user) {
+      openAuth("login");
+      return;
+    }
+    const saved = favorites.has(pet.id);
+    try {
+      await api<void>(`/pets/${pet.id}/favorite`, { method: saved ? "DELETE" : "PUT" });
+      setFavorites((current) => {
+        const updated = new Set(current);
+        if (saved) updated.delete(pet.id);
+        else updated.add(pet.id);
+        return updated;
+      });
+      void api<{ pets: Pet[] }>("/pets/suggestions").then(({ pets: next }) => setSuggestions(next));
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not update saved pets.");
+    }
+  };
+
+  const openPet = async (pet: Pet) => {
+    setSelectedPet(pet);
+    try {
+      const { pet: viewedPet } = await api<{ pet: Pet }>(`/pets/${pet.id}`);
+      setSelectedPet(viewedPet);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not load pet details.");
+    }
+  };
+
+  const addPet = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const data = new FormData(form);
+    const payload = {
+      name: String(data.get("name")),
+      species: String(data.get("species")),
+      breed: String(data.get("breed")),
+      ageMonths: Number(data.get("ageMonths")),
+      city: String(data.get("city")),
+      description: String(data.get("description")),
+      imageUrl: String(data.get("imageUrl") ?? ""),
+    };
+    try {
+      await api<{ pet: Pet }>("/pets", { method: "POST", body: JSON.stringify(payload) });
+      setPetFormOpen(false);
+      form.reset();
+      changePage(user?.accountType === "shelter" ? "shelter" : "gift");
+      notify("Your pet listing is live.");
+      setFilters((current) => ({ ...current, search: "", city: "", species: "All pets", age: "Any age" }));
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not create the pet listing.");
+    }
+  };
+
+  const createPost = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const data = new FormData(form);
+    try {
+      await api("/community/posts", {
+        method: "POST",
+        body: JSON.stringify({ title: data.get("title"), body: data.get("body") }),
+      });
+      form.reset();
+      await refreshPosts();
+      notify("Your post is live.");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not publish the post.");
+    }
+  };
+
+  async function refreshPosts() {
+    const { posts: nextPosts } = await api<{ posts: CommunityPost[] }>("/community/posts");
+    setPosts(nextPosts);
+  }
+
+  const addComment = async (event: FormEvent<HTMLFormElement>, postId: string) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const data = new FormData(form);
+    try {
+      await api(`/community/posts/${postId}/comments`, {
+        method: "POST",
+        body: JSON.stringify({ body: data.get("body") }),
+      });
+      form.reset();
+      await refreshPosts();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not add your comment.");
+    }
+  };
+
+  const toggleLike = async (post: CommunityPost) => {
+    if (!user) {
+      openAuth("login");
+      return;
+    }
+    try {
+      await api<void>(`/community/posts/${post.id}/like`, {
+        method: post.likedByMe ? "DELETE" : "PUT",
+      });
+      await refreshPosts();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not update the post.");
+    }
+  };
+
+  const handleAddPet = () => {
+    if (!user) {
+      openAuth("register");
+      return;
+    }
+    setPetFormOpen(true);
+  };
+
+  const pageTitle =
+    page === "shelter" ? "Shelter pets" : page === "gift" ? "Pets looking for a new home" : "Pets near you";
 
   return (
     <div className="app-shell">
       <header className="site-header">
-        <button className="brand" onClick={() => navigate("home")} aria-label="GoodHood home">
-          <span className="brand-mark"><PawPrint size={21} strokeWidth={2.2} /></span>
-          <span>goodhood<span className="brand-period">.</span></span>
+        <button className="brand" onClick={() => changePage("home")} aria-label="Raining Cats and Dogs home">
+          <span className="brand-mark"><PawPrint size={21} /></span>
+          <span>raining cats <i>&</i> dogs</span>
         </button>
-
-        <nav className={`main-nav ${mobileMenuOpen ? "is-open" : ""}`} aria-label="Main navigation">
-          {navItems.map((item) => (
-            <button
-              key={item.id}
-              className={`nav-link ${page === item.id ? "active" : ""}`}
-              onClick={() => navigate(item.id)}
-            >
-              {item.label}
-            </button>
-          ))}
-          <button
-            className={`nav-link model-nav ${page === "model" ? "active" : ""}`}
-            onClick={() => navigate("model")}
-          >
-            <Database size={15} /> Data model
-          </button>
+        <nav className="main-nav" aria-label="Main navigation">
+          <button className={page === "home" || page === "shelter" ? "active" : ""} onClick={() => changePage("shelter")}>Adopt</button>
+          <button className={page === "gift" ? "active" : ""} onClick={() => changePage("gift")}>Rehoming</button>
+          <button className={page === "community" ? "active" : ""} onClick={() => changePage("community")}>Community</button>
         </nav>
-
         <div className="header-actions">
-          <button className="saved-link" onClick={() => showToast(`${favorites.size} pet${favorites.size === 1 ? "" : "s"} saved for later`)}>
-            <Heart size={17} /> <span>Saved</span>
-            <span className="saved-count">{favorites.size}</span>
-          </button>
-          <button className="header-cta" onClick={() => navigate("rehoming")}>
-            Find a home <ArrowUpRight size={16} />
-          </button>
-          <button
-            className="mobile-menu-button"
-            onClick={() => setMobileMenuOpen((open) => !open)}
-            aria-label={mobileMenuOpen ? "Close menu" : "Open menu"}
-          >
-            {mobileMenuOpen ? <X size={21} /> : <Menu size={21} />}
-          </button>
+          {user ? (
+            <>
+              <span className="account-greeting">Hi, {user.firstName}</span>
+              <button className="button button-outline" onClick={handleAddPet}><Plus size={16} /> Add a pet</button>
+              <button className="text-button" onClick={logout}>Sign out</button>
+            </>
+          ) : (
+            <>
+              <button className="text-button" onClick={() => openAuth("login")}><LogIn size={15} /> Log in</button>
+              <button className="button button-primary" onClick={() => openAuth("register")}>Create account</button>
+              <button className="mobile-add" onClick={handleAddPet}><Plus size={18} /></button>
+            </>
+          )}
         </div>
       </header>
 
       <main>
         {page === "home" && (
-          <HomePage
-            orderedPets={orderedPets}
-            favorites={favorites}
-            onFavorite={toggleFavorite}
-            onSelect={setSelectedPet}
-            onNavigate={navigate}
-            onSearch={submitSearch}
-            cityFilter={cityFilter}
-            onCityChange={setCityFilter}
-            speciesFilter={speciesFilter}
-            onSpeciesChange={setSpeciesFilter}
-          />
+          <>
+            <section className="hero">
+              <div className="hero-copy">
+                <span className="eyebrow"><PawPrint size={14} /> GOOD PEOPLE. GOOD PETS.</span>
+                <h1>A good home starts with <em>hello.</em></h1>
+                <p>Meet pets from local shelters and caring people finding them a new home.</p>
+                <form className="search-bar" onSubmit={(event) => { event.preventDefault(); changePage("shelter"); }}>
+                  <label><Search size={17} /><input value={filters.search} onChange={(event) => updateFilters({ search: event.target.value })} placeholder="Name, breed, or city" aria-label="Search pets" /></label>
+                  <label><MapPin size={17} /><input value={filters.city} onChange={(event) => updateFilters({ city: event.target.value })} placeholder="Any city" aria-label="Filter by city" /></label>
+                  <button className="button button-primary" aria-label="Search"><ArrowRight size={17} /></button>
+                </form>
+              </div>
+              <div className="hero-photo">
+                <img src="https://images.unsplash.com/photo-1537151608828-ea2b11777ee8?auto=format&fit=crop&w=1000&q=85" alt="A dog ready to meet its new family" />
+                <div className="hero-caption"><Heart size={16} fill="currentColor" /> A new friend is closer than you think.</div>
+              </div>
+            </section>
+            <section className="content-section">
+              <SectionHeading
+                eyebrow="A LITTLE EXTRA LOVE"
+                title="Waiting for their person"
+                note="Suggestions are based on recent pet views and favorites."
+                actionLabel="Browse pets"
+                onAction={() => changePage("shelter")}
+              />
+              {suggestions.length ? (
+                <PetGrid pets={suggestions} favorites={favorites} onFavorite={toggleFavorite} onSelect={openPet} />
+              ) : (
+                <p className="empty-note">Pet suggestions will appear once listings are added.</p>
+              )}
+            </section>
+          </>
         )}
-        {(page === "shelters" || page === "rehoming") && (
-          <BrowsePage
-            page={page}
-            pets={visiblePets}
-            search={search}
-            onSearch={setSearch}
-            cityFilter={cityFilter}
-            onCityChange={setCityFilter}
-            speciesFilter={speciesFilter}
-            onSpeciesChange={setSpeciesFilter}
-            ageFilter={ageFilter}
-            onAgeChange={setAgeFilter}
-            favorites={favorites}
-            onFavorite={toggleFavorite}
-            onSelect={setSelectedPet}
-            onNavigate={navigate}
-          />
+
+        {(page === "shelter" || page === "gift") && (
+          <section className="content-section browse-page">
+            <SectionHeading
+              eyebrow={page === "shelter" ? "FROM LOCAL SHELTERS" : "REHOMING WITH CARE"}
+              title={pageTitle}
+              note="Filter by location, pet type, and age to find a good match."
+            />
+            <div className="filter-toolbar">
+              <label className="filter-field"><Search size={16} /><input value={filters.search} onChange={(event) => updateFilters({ search: event.target.value })} placeholder="Name, breed, or city" aria-label="Search pets" /></label>
+              <label className="filter-field"><MapPin size={16} /><input value={filters.city} onChange={(event) => updateFilters({ city: event.target.value })} placeholder="Any city" aria-label="Filter by city" /></label>
+              <label className="filter-select"><select value={filters.species} onChange={(event) => updateFilters({ species: event.target.value })} aria-label="Filter by pet type"><option>All pets</option><option>Dogs</option><option>Cats</option><option>Small pets</option><option>Other</option></select><ChevronDown size={15} /></label>
+              <label className="filter-select"><select value={filters.age} onChange={(event) => updateFilters({ age: event.target.value })} aria-label="Filter by age"><option>Any age</option><option>Under 1 year</option><option>1–3 years</option><option>3+ years</option></select><ChevronDown size={15} /></label>
+              <span className="result-count">{pets.length} pets</span>
+            </div>
+            {loadingPets ? <p className="empty-note">Finding pets…</p> : pets.length ? (
+              <PetGrid pets={pets} favorites={favorites} onFavorite={toggleFavorite} onSelect={openPet} />
+            ) : (
+              <div className="empty-state"><PawPrint size={28} /><h2>No pets found</h2><p>Try changing a filter, or check back soon for new listings.</p></div>
+            )}
+          </section>
         )}
+
         {page === "community" && (
-          <CommunityPage
-            posts={posts}
-            likedPosts={likedPosts}
-            onLike={(id) =>
-              setLikedPosts((current) => {
-                const updated = new Set(current);
-                updated.has(id) ? updated.delete(id) : updated.add(id);
-                return updated;
-              })
-            }
-            newPost={newPost}
-            onNewPost={setNewPost}
-            onSubmitPost={submitPost}
-            activeComment={activeComment}
-            onCommentToggle={(id) => setActiveComment(activeComment === id ? null : id)}
-            commentText={commentText}
-            onCommentText={setCommentText}
-            onSubmitComment={submitComment}
-          />
+          <section className="content-section community-page">
+            <SectionHeading
+              eyebrow="THE COMMUNITY"
+              title="A good place to ask"
+              note="Share the questions, stories, and little wins that come with loving a pet."
+            />
+            {user ? (
+              <form className="post-composer" onSubmit={createPost}>
+                <label>What would you like to share?<input name="title" required maxLength={180} placeholder="A question, a story, a little win…" /></label>
+                <label>More details<textarea name="body" required maxLength={4000} rows={3} placeholder="Give the community a little more context…" /></label>
+                <button className="button button-primary"><Send size={15} /> Publish post</button>
+              </form>
+            ) : (
+              <div className="sign-in-prompt"><span><ShieldCheck size={18} /> Sign in to post or join the conversation.</span><button className="button button-primary" onClick={() => openAuth("login")}>Log in</button></div>
+            )}
+            <div className="community-list">
+              {posts.map((post) => (
+                <CommunityCard
+                  key={post.id}
+                  post={post}
+                  user={user}
+                  onLogin={() => openAuth("login")}
+                  onLike={() => void toggleLike(post)}
+                  onComment={(event) => void addComment(event, post.id)}
+                />
+              ))}
+              {!posts.length && <p className="empty-note">No discussions yet. Start the first one.</p>}
+            </div>
+          </section>
         )}
-        {page === "model" && <DataModelPage />}
       </main>
 
       <footer className="site-footer">
-        <button className="footer-brand" onClick={() => navigate("home")}>
-          <PawPrint size={17} /> goodhood<span>.</span>
-        </button>
-        <p>Good people. Good pets. Better together.</p>
-        <button className="footer-model" onClick={() => navigate("model")}>
-          Built around a thoughtful data model <ArrowUpRight size={14} />
-        </button>
+        <span><PawPrint size={16} /> Raining Cats & Dogs</span>
+        <span>Helping good pets find good people.</span>
+        <a href="/api/docs" target="_blank" rel="noreferrer">API documentation</a>
       </footer>
 
-      {selectedPet && (
-        <PetModal
-          pet={selectedPet}
-          isFavorite={favorites.has(selectedPet.id)}
-          onFavorite={() => toggleFavorite(selectedPet.id)}
-          onClose={() => setSelectedPet(null)}
-          onAsk={() => showToast(`Your enquiry about ${selectedPet.name} is ready to send`)}
+      {error && <div className="notice notice-error" role="alert"><span>{error}</span><button onClick={() => setError("")} aria-label="Dismiss error"><X size={15} /></button></div>}
+      {toast && <div className="toast"><Check size={16} /> {toast}</div>}
+      {authMode && (
+        <AuthModal
+          mode={authMode}
+          onClose={() => setAuthMode(null)}
+          onModeChange={setAuthMode}
+          onAuthenticated={onAuthenticated}
+          onError={setError}
         />
       )}
-      {toast && <div className="toast"><Check size={17} /> {toast}</div>}
+      {petFormOpen && user && (
+        <PetFormModal
+          user={user}
+          onClose={() => setPetFormOpen(false)}
+          onSubmit={addPet}
+        />
+      )}
+      {selectedPet && (
+        <PetDetailsModal
+          pet={selectedPet}
+          saved={favorites.has(selectedPet.id)}
+          onClose={() => setSelectedPet(null)}
+          onFavorite={() => void toggleFavorite(selectedPet)}
+        />
+      )}
     </div>
   );
 }
 
-type PetCardsProps = {
+function SectionHeading({
+  eyebrow,
+  title,
+  note,
+  actionLabel,
+  onAction,
+}: {
+  eyebrow: string;
+  title: string;
+  note: string;
+  actionLabel?: string;
+  onAction?: () => void;
+}) {
+  return (
+    <div className="section-heading">
+      <div>
+        <span className="eyebrow"><PawPrint size={13} /> {eyebrow}</span>
+        <h2>{title}</h2>
+        <p>{note}</p>
+      </div>
+      {actionLabel && onAction && <button className="link-button" onClick={onAction}>{actionLabel} <ArrowRight size={15} /></button>}
+    </div>
+  );
+}
+
+function PetGrid({
+  pets,
+  favorites,
+  onFavorite,
+  onSelect,
+}: {
   pets: Pet[];
   favorites: Set<string>;
-  onFavorite: (id: string) => void;
+  onFavorite: (pet: Pet) => void;
   onSelect: (pet: Pet) => void;
-};
-
-function PetCards({ pets: cardPets, favorites, onFavorite, onSelect }: PetCardsProps) {
+}) {
   return (
     <div className="pet-grid">
-      {cardPets.map((pet) => (
+      {pets.map((pet) => (
         <article className="pet-card" key={pet.id}>
-          <div className="pet-image-wrap">
-            <button className="pet-image-button" onClick={() => onSelect(pet)} aria-label={`View ${pet.name}`}>
-              <img src={pet.image} alt={`${pet.name}, a ${pet.breed}`} loading="lazy" />
+          <div className="pet-image">
+            <button className="image-action" onClick={() => onSelect(pet)} aria-label={`View ${pet.name}`}>
+              <img src={pet.imageUrl || fallbackImages[pet.species]} alt={pet.name} loading="lazy" />
             </button>
-            {pet.badge && <span className="pet-badge"><Sparkles size={12} /> {pet.badge}</span>}
-            <button
-              className={`favorite-button ${favorites.has(pet.id) ? "is-favorite" : ""}`}
-              onClick={() => onFavorite(pet.id)}
-              aria-label={favorites.has(pet.id) ? `Remove ${pet.name} from saved pets` : `Save ${pet.name}`}
-              aria-pressed={favorites.has(pet.id)}
-            >
-              <Heart size={18} fill={favorites.has(pet.id) ? "currentColor" : "none"} />
+            <span className="source-pill">{pet.source === "shelter" ? "Shelter" : "Rehoming"}</span>
+            <button className={`favorite-button ${favorites.has(pet.id) ? "saved" : ""}`} onClick={() => onFavorite(pet)} aria-label={favorites.has(pet.id) ? `Unsave ${pet.name}` : `Save ${pet.name}`} aria-pressed={favorites.has(pet.id)}>
+              <Heart size={17} fill={favorites.has(pet.id) ? "currentColor" : "none"} />
             </button>
           </div>
-          <button className="pet-card-info" onClick={() => onSelect(pet)}>
-            <span className="pet-card-title">
-              <strong>{pet.name}</strong>
-              <span className="pet-type">{pet.species}</span>
-            </span>
-            <span className="pet-breed">{pet.breed} · {pet.ageLabel}</span>
-            <span className="pet-location"><MapPin size={14} /> {pet.city} <span className="location-dot">·</span> {pet.source === "Shelter" ? "Shelter" : "Rehoming"}</span>
+          <button className="pet-info" onClick={() => onSelect(pet)}>
+            <span className="pet-title"><strong>{pet.name}</strong><small>{pet.species}</small></span>
+            <span>{pet.breed} · {ageLabel(pet.ageMonths)}</span>
+            <span className="pet-city"><MapPin size={13} /> {pet.city}</span>
           </button>
         </article>
       ))}
@@ -618,425 +506,206 @@ function PetCards({ pets: cardPets, favorites, onFavorite, onSelect }: PetCardsP
   );
 }
 
-type HomePageProps = Omit<PetCardsProps, "pets"> & {
-  orderedPets: Pet[];
-  onNavigate: (page: Page) => void;
-  onSearch: (event: FormEvent<HTMLFormElement>) => void;
-  cityFilter: string;
-  onCityChange: (city: string) => void;
-  speciesFilter: string;
-  onSpeciesChange: (species: string) => void;
-};
-
-function HomePage({
-  orderedPets,
-  favorites,
-  onFavorite,
-  onSelect,
-  onNavigate,
-  onSearch,
-  cityFilter,
-  onCityChange,
-  speciesFilter,
-  onSpeciesChange,
-}: HomePageProps) {
+function CommunityCard({
+  post,
+  user,
+  onLogin,
+  onLike,
+  onComment,
+}: {
+  post: CommunityPost;
+  user: CurrentUser | null;
+  onLogin: () => void;
+  onLike: () => void;
+  onComment: (event: FormEvent<HTMLFormElement>) => void;
+}) {
   return (
-    <>
-      <section className="hero-section">
-        <div className="hero-copy">
-          <div className="eyebrow"><span className="eyebrow-star">✳</span> THE GOOD KIND OF FOUND</div>
-          <h1>Find your kind<br />of <em>wonderful.</em></h1>
-          <p className="hero-description">
-            A little more love in the world starts with one good match. Meet
-            pets looking for a place to call home.
-          </p>
-          <form className="hero-search" onSubmit={onSearch}>
-            <label className="search-field">
-              <MapPin size={18} />
-              <span className="search-field-content">
-                <span className="search-label">I’m looking around</span>
-                <input
-                  aria-label="City"
-                  placeholder="Any city"
-                  value={cityFilter}
-                  onChange={(event) => onCityChange(event.target.value)}
-                />
-              </span>
-            </label>
-            <span className="search-divider" />
-            <label className="search-field search-kind">
-              <PawPrint size={18} />
-              <span className="search-field-content">
-                <span className="search-label">A friend like</span>
-                <select
-                  aria-label="Pet type"
-                  value={speciesFilter}
-                  onChange={(event) => onSpeciesChange(event.target.value)}
-                >
-                  <option>All pets</option>
-                  <option>Dogs</option>
-                  <option>Cats</option>
-                  <option>Small pets</option>
-                </select>
-              </span>
-              <ChevronDown size={14} className="select-chevron" />
-            </label>
-            <button className="search-submit" aria-label="Search pets"><Search size={19} /></button>
-          </form>
-          <div className="hero-note">
-            <span className="avatar-stack">
-              <img src={photo("photo-1534528741775-53994a69daeb", 80)} alt="" />
-              <img src={photo("photo-1500648767791-00dcc994a43e", 80)} alt="" />
-              <img src={photo("photo-1531123897727-8f129e1688ce", 80)} alt="" />
-            </span>
-            <span><strong>Good humans, doing good.</strong><br />Every pet deserves their person.</span>
-          </div>
-        </div>
-        <div className="hero-visual">
-          <img
-            className="hero-image"
-            src={photo("photo-1537151608828-ea2b11777ee8", 1200)}
-            alt="A happy dog enjoying a walk outside"
-          />
-          <div className="hero-image-overlay" />
-          <div className="hero-photo-caption">
-            <span className="caption-heart"><Heart size={15} fill="currentColor" /></span>
-            <span><strong>One small yes.</strong><br />A lifetime of good mornings.</span>
-          </div>
-          <div className="hero-sticker"><PawPrint size={20} /><span>LOVE<br />LIVES HERE</span></div>
-          <span className="hero-image-index">01 <span /> 04</span>
-        </div>
-      </section>
-
-      <section className="trust-strip">
-        <div className="trust-item"><ShieldCheck size={19} /><span>Thoughtful, verified shelters</span></div>
-        <span className="trust-separator" />
-        <div className="trust-item"><Heart size={18} /><span>Kind rehoming, made easier</span></div>
-        <span className="trust-separator" />
-        <div className="trust-item"><MessageCircle size={18} /><span>A community that gets it</span></div>
-      </section>
-
-      <section className="home-section suggestions-section">
-        <div className="section-heading">
-          <div>
-            <div className="eyebrow"><span className="eyebrow-star">✳</span> A LITTLE EXTRA LOVE</div>
-            <h2>Waiting for <em>their person.</em></h2>
-            <p className="section-description">These lovely faces haven’t had as many visits yet. Maybe one is meant for you?</p>
-          </div>
-          <button className="text-link" onClick={() => onNavigate("shelters")}>Meet all the pets <ArrowRight size={16} /></button>
-        </div>
-        <PetCards
-          pets={orderedPets.slice(0, 4)}
-          favorites={favorites}
-          onFavorite={onFavorite}
-          onSelect={onSelect}
-        />
-        <button className="mobile-all-pets" onClick={() => onNavigate("shelters")}>Meet all the pets <ArrowRight size={16} /></button>
-      </section>
-
-      <section className="community-banner">
-        <div className="banner-art"><div className="banner-sun" /><img src={photo("photo-1548199973-03cce0bbc87b", 760)} alt="Two dogs sitting together" /></div>
-        <div className="banner-copy">
-          <div className="eyebrow"><span className="eyebrow-star">✳</span> YOU’RE AMONG FRIENDS</div>
-          <h2>Good pets.<br /><em>Good people.</em></h2>
-          <p>Ask the questions, share the little wins, and learn from people who love their animals as much as you do.</p>
-          <button className="dark-button" onClick={() => onNavigate("community")}>Come say hello <ArrowRight size={16} /></button>
-        </div>
-        <span className="banner-doodle">good things<br />grow together <ArrowDownRight size={20} /></span>
-      </section>
-
-      <section className="closing-note">
-        <PawPrint size={17} />
-        <p>Every good story starts with <em>hello.</em></p>
-        <button onClick={() => onNavigate("shelters")}>Find yours <ArrowUpRight size={15} /></button>
-      </section>
-    </>
+    <article className="community-post">
+      <div className="post-byline">
+        <span className="avatar">{post.author.name.slice(0, 1).toUpperCase()}</span>
+        <span><strong>{post.author.name}</strong><small>{post.author.accountType === "shelter" ? "Shelter account" : "Community member"}</small></span>
+        <time>{new Date(post.createdAt).toLocaleDateString()}</time>
+      </div>
+      <h3>{post.title}</h3>
+      <p className="post-body">{post.body}</p>
+      <div className="post-actions">
+        <button className={post.likedByMe ? "liked" : ""} onClick={user ? onLike : onLogin} aria-pressed={post.likedByMe}>
+          <Heart size={16} fill={post.likedByMe ? "currentColor" : "none"} /> {post.likeCount} likes
+        </button>
+        <span><MessageCircle size={16} /> {post.comments.length} comments</span>
+      </div>
+      {post.comments.map((comment) => (
+        <div className="comment" key={comment.id}><strong>{comment.author}</strong><span>{comment.body}</span></div>
+      ))}
+      {user ? (
+        <form className="comment-form" onSubmit={onComment}>
+          <input name="body" required maxLength={2000} placeholder="Write a comment…" aria-label={`Comment on ${post.title}`} />
+          <button className="button button-primary" aria-label="Send comment"><Send size={15} /></button>
+        </form>
+      ) : (
+        <button className="comment-login" onClick={onLogin}>Log in to comment</button>
+      )}
+    </article>
   );
 }
 
-type BrowsePageProps = PetCardsProps & {
-  page: "shelters" | "rehoming";
-  search: string;
-  onSearch: (value: string) => void;
-  cityFilter: string;
-  onCityChange: (value: string) => void;
-  speciesFilter: string;
-  onSpeciesChange: (value: string) => void;
-  ageFilter: string;
-  onAgeChange: (value: string) => void;
-  onNavigate: (page: Page) => void;
-};
-
-function BrowsePage({
-  page,
-  pets: browsePets,
-  search,
-  onSearch,
-  cityFilter,
-  onCityChange,
-  speciesFilter,
-  onSpeciesChange,
-  ageFilter,
-  onAgeChange,
-  favorites,
-  onFavorite,
-  onSelect,
-  onNavigate,
-}: BrowsePageProps) {
-  const isShelter = page === "shelters";
-  return (
-    <section className="browse-page">
-      <div className="browse-intro">
-        <div className="eyebrow"><span className="eyebrow-star">✳</span> {isShelter ? "SHELTER SPOTLIGHT" : "A KINDER WAY TO REHOME"}</div>
-        <h1>{isShelter ? <>Meet your new<br /><em>best friend.</em></> : <>A new chapter,<br /><em>together.</em></>}</h1>
-        <p>{isShelter
-          ? "Every one of these lovely faces is ready for a place to belong. Take your time — the right one is here."
-          : "Sometimes life changes. Find a loving next home for a pet, or meet a friend whose story is ready for a new beginning."}</p>
-        <div className="browse-stats"><span><strong>{browsePets.length}</strong> good souls to meet</span><span className="stat-divider" /><span><ShieldCheck size={16} /> People-first, always</span></div>
-        <div className="browse-scribble">your next<br />hello is here <ArrowDownRight size={19} /></div>
-      </div>
-      <div className="browse-content">
-        <div className="filter-toolbar">
-          <label className="filter-search">
-            <Search size={17} />
-            <input value={search} onChange={(event) => onSearch(event.target.value)} placeholder="Name, breed, or city" aria-label="Search by name, breed, or city" />
-          </label>
-          <label className="filter-select">
-            <MapPin size={16} />
-            <input value={cityFilter} onChange={(event) => onCityChange(event.target.value)} placeholder="Any city" aria-label="Filter by city" />
-          </label>
-          <label className="filter-select">
-            <SlidersHorizontal size={16} />
-            <select value={speciesFilter} onChange={(event) => onSpeciesChange(event.target.value)} aria-label="Filter by pet type">
-              <option>All pets</option><option>Dogs</option><option>Cats</option><option>Small pets</option>
-            </select>
-            <ChevronDown size={14} />
-          </label>
-          <label className="filter-select age-filter">
-            <select value={ageFilter} onChange={(event) => onAgeChange(event.target.value)} aria-label="Filter by age range">
-              <option>Any age</option><option>Under 1 year</option><option>1–3 years</option><option>3+ years</option>
-            </select>
-            <ChevronDown size={14} />
-          </label>
-          <span className="results-count">{browsePets.length} friends</span>
-        </div>
-        {browsePets.length > 0 ? (
-          <PetCards pets={browsePets} favorites={favorites} onFavorite={onFavorite} onSelect={onSelect} />
-        ) : (
-          <div className="empty-state">
-            <span className="empty-paw"><PawPrint size={27} /></span>
-            <h3>No new friends just yet.</h3>
-            <p>Try a different city or pet type — your match may be just around the corner.</p>
-            <button className="dark-button" onClick={() => { onSearch(""); onCityChange(""); onSpeciesChange("All pets"); onAgeChange("Any age"); }}>Clear filters <X size={15} /></button>
-          </div>
-        )}
-        <div className="browse-bottom-note">
-          <span><ShieldCheck size={17} /> Every hello starts with a conversation.</span>
-          <button onClick={() => onNavigate(isShelter ? "rehoming" : "shelters")}>
-            {isShelter ? "See pets being rehomed" : "Meet shelter pets"} <ArrowRight size={15} />
-          </button>
-        </div>
-      </div>
-    </section>
-  );
-}
-
-type CommunityPageProps = {
-  posts: CommunityPost[];
-  likedPosts: Set<number>;
-  onLike: (id: number) => void;
-  newPost: string;
-  onNewPost: (value: string) => void;
-  onSubmitPost: (event: FormEvent<HTMLFormElement>) => void;
-  activeComment: number | null;
-  onCommentToggle: (id: number) => void;
-  commentText: string;
-  onCommentText: (value: string) => void;
-  onSubmitComment: (event: FormEvent<HTMLFormElement>, id: number) => void;
-};
-
-function CommunityPage(props: CommunityPageProps) {
-  const {
-    posts,
-    likedPosts,
-    onLike,
-    newPost,
-    onNewPost,
-    onSubmitPost,
-    activeComment,
-    onCommentToggle,
-    commentText,
-    onCommentText,
-    onSubmitComment,
-  } = props;
-  return (
-    <section className="community-page">
-      <div className="community-heading">
-        <div className="eyebrow"><span className="eyebrow-star">✳</span> THE GOODHOOD COMMUNITY</div>
-        <h1>It takes a <em>village.</em></h1>
-        <p>For the first-day questions, the little victories, and everything in between.</p>
-      </div>
-      <div className="community-layout">
-        <div className="community-feed">
-          <form className="post-composer" onSubmit={onSubmitPost}>
-            <div className="composer-top">
-              <span className="user-avatar">Y</span>
-              <span><strong>Have something on your mind?</strong><small>Kind questions and stories welcome.</small></span>
-            </div>
-            <textarea
-              value={newPost}
-              onChange={(event) => onNewPost(event.target.value)}
-              placeholder="Ask a question, share a little win..."
-              aria-label="Write a community post"
-              rows={3}
-            />
-            <div className="composer-footer">
-              <span><ShieldCheck size={15} /> A kind space for every pet person</span>
-              <button className="dark-button" disabled={!newPost.trim()}>Share with the community <Send size={14} /></button>
-            </div>
-          </form>
-          <div className="feed-sort"><span>Happening in the community</span><button>Recent <ChevronDown size={14} /></button></div>
-          {posts.map((post) => {
-            const liked = likedPosts.has(post.id);
-            return (
-              <article className="community-post" key={post.id}>
-                <div className="post-author">
-                  <span className={`post-avatar ${post.color}`}>{post.initials}</span>
-                  <span className="author-info"><strong>{post.author}</strong><small>{post.role}</small></span>
-                  <span className="post-time"><Clock3 size={13} /> {post.time}</span>
-                </div>
-                <h2>{post.title}</h2>
-                <p className="post-body">{post.body}</p>
-                <div className="post-actions">
-                  <button className={liked ? "liked" : ""} onClick={() => onLike(post.id)} aria-pressed={liked}>
-                    <Heart size={17} fill={liked ? "currentColor" : "none"} /> {post.likes + (liked ? 1 : 0)} kind hearts
-                  </button>
-                  <button onClick={() => onCommentToggle(post.id)}><MessageCircle size={17} /> {post.comments.length} replies</button>
-                  <button className="post-share" onClick={() => navigator.clipboard?.writeText(window.location.href)} aria-label="Copy post link"><ArrowUpRight size={16} /></button>
-                </div>
-                {post.comments.length > 0 && (
-                  <div className="post-comments">
-                    {post.comments.map((comment, index) => (
-                      <p key={`${post.id}-${index}`}><span className="comment-dot" />{comment}</p>
-                    ))}
-                  </div>
-                )}
-                {activeComment === post.id && (
-                  <form className="comment-form" onSubmit={(event) => onSubmitComment(event, post.id)}>
-                    <input value={commentText} onChange={(event) => onCommentText(event.target.value)} placeholder="Write a thoughtful reply..." autoFocus aria-label="Write a reply" />
-                    <button aria-label="Send reply" disabled={!commentText.trim()}><Send size={16} /></button>
-                  </form>
-                )}
-              </article>
-            );
-          })}
-        </div>
-        <aside className="community-sidebar">
-          <div className="sidebar-card welcome-card">
-            <span className="sidebar-icon"><PawPrint size={20} /></span>
-            <h3>A good place to land.</h3>
-            <p>New to pet parenthood? You don’t have to figure it out alone.</p>
-            <div className="sidebar-rule" />
-            <div className="community-stat"><strong>1.2k</strong><span>kind humans here</span></div>
-            <div className="community-stat"><strong>340</strong><span>good answers shared</span></div>
-          </div>
-          <div className="sidebar-card topic-card">
-            <div className="topic-heading">This week’s good topics <Sparkles size={15} /></div>
-            <button># first-week-wins <span>28</span></button>
-            <button># gentle-training <span>16</span></button>
-            <button># rescue-stories <span>12</span></button>
-          </div>
-          <div className="kind-reminder"><Heart size={16} /> Be kind. Every pet story is different.</div>
-        </aside>
-      </div>
-    </section>
-  );
-}
-
-function DataModelPage() {
-  return (
-    <section className="model-page">
-      <div className="model-heading">
-        <div className="eyebrow"><span className="eyebrow-star">✳</span> UNDER THE HOOD</div>
-        <h1>A model built around<br /><em>real connections.</em></h1>
-        <p>A visual map of the MongoDB collections behind GoodHood. Each card is a collection; the colored reference chips show how documents connect by <code>ObjectId</code>.</p>
-      </div>
-      <div className="model-legend">
-        <span><i className="legend-dot green" /> Main records</span>
-        <span><i className="legend-dot coral" /> Activity & community</span>
-        <span><i className="legend-dot blue" /> <code>ObjectId</code> reference</span>
-        <span className="legend-note">Photos and short histories are embedded. Growing lists live in their own collection.</span>
-      </div>
-      <div className="collection-grid">
-        {collectionCards.map((collection) => (
-          <article className={`collection-card ${collection.tone}`} key={collection.name}>
-            <div className="collection-top">
-              <span className="collection-icon">{collection.icon}</span>
-              <span className="collection-db">MongoDB</span>
-            </div>
-            <h2>{collection.name}<span className="collection-count">Collection</span></h2>
-            <p className="collection-description">{collection.description}</p>
-            <div className="collection-fields">
-              {collection.fields.map((field) => <span key={field}>{field}</span>)}
-            </div>
-            <div className="collection-refs">
-              {collection.refs.map((ref) => <span key={ref}><ArrowUpRight size={11} /> {ref}</span>)}
-            </div>
-          </article>
-        ))}
-      </div>
-      <div className="model-notes">
-        <div className="model-note">
-          <span className="note-number">01</span>
-          <div><h3>One pet collection, two paths home.</h3><p><code>petListings.source</code> is either <code>shelter</code> or <code>user</code>. A shelter pet points to <code>shelterId</code>; a rehoming post points to <code>ownerUserId</code>.</p></div>
-        </div>
-        <div className="model-note">
-          <span className="note-number">02</span>
-          <div><h3>Embed what belongs together.</h3><p>Pet photos and a short application history are small and read with their parent, so they can be embedded. Comments and messages grow independently, so each gets its own collection.</p></div>
-        </div>
-        <div className="model-note">
-          <span className="note-number">03</span>
-          <div><h3>Analytics without slowing the app.</h3><p>A MongoDB outbox keeps track of events to send. A background worker forwards them to ClickHouse for views, favorites, and “waiting for their person” suggestions.</p></div>
-        </div>
-      </div>
-      <div className="model-bottom-callout">
-        <div><Database size={20} /><span><strong>MongoDB Compass</strong><small>Use the collections and sample documents here to inspect the live database once the API is connected.</small></span></div>
-        <span className="model-callout-label">DOCUMENTS, NOT TABLES <ArrowUpRight size={14} /></span>
-      </div>
-    </section>
-  );
-}
-
-type PetModalProps = {
-  pet: Pet;
-  isFavorite: boolean;
-  onFavorite: () => void;
+function AuthModal({
+  mode,
+  onClose,
+  onModeChange,
+  onAuthenticated,
+  onError,
+}: {
+  mode: AuthMode;
   onClose: () => void;
-  onAsk: () => void;
-};
+  onModeChange: (mode: AuthMode) => void;
+  onAuthenticated: (user: CurrentUser, mode: AuthMode) => void;
+  onError: (message: string) => void;
+}) {
+  const [accountType, setAccountType] = useState<AccountType>("personal");
+  const [busy, setBusy] = useState(false);
+  const [formError, setFormError] = useState("");
+  const registering = mode === "register";
 
-function PetModal({ pet, isFavorite, onFavorite, onClose, onAsk }: PetModalProps) {
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setBusy(true);
+    setFormError("");
+    const form = new FormData(event.currentTarget);
+    const payload = Object.fromEntries(form.entries());
+    if (registering) payload.accountType = accountType;
+    try {
+      const result = await api<{ user: CurrentUser }>(`/auth/${registering ? "register" : "login"}`, {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+      onAuthenticated(result.user, mode);
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : "Could not authenticate.";
+      setFormError(message);
+      onError(message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
-      <section className="pet-modal" role="dialog" aria-modal="true" aria-labelledby="modal-pet-name">
+      <section className="form-modal" role="dialog" aria-modal="true" aria-labelledby="auth-title">
+        <button className="modal-close" onClick={onClose} aria-label="Close"><X size={19} /></button>
+        <span className="modal-mark"><PawPrint size={19} /></span>
+        <span className="eyebrow">{registering ? "JOIN THE COMMUNITY" : "WELCOME BACK"}</span>
+        <h2 id="auth-title">{registering ? "Create your account" : "Log in"}</h2>
+        <p className="modal-intro">{registering ? "Choose an account type. You can update your details later." : "Sign in to save pets and join the conversation."}</p>
+        <form className="auth-form" onSubmit={submit}>
+          {registering && (
+            <>
+              <div className="account-type-picker" role="group" aria-label="Account type">
+                <button type="button" className={accountType === "personal" ? "selected" : ""} onClick={() => setAccountType("personal")}>Personal</button>
+                <button type="button" className={accountType === "shelter" ? "selected" : ""} onClick={() => setAccountType("shelter")}>Shelter</button>
+              </div>
+              <div className="form-row">
+                <label>First name<input name="firstName" required maxLength={80} autoComplete="given-name" /></label>
+                <label>Last name<input name="lastName" required maxLength={80} autoComplete="family-name" /></label>
+              </div>
+            </>
+          )}
+          <label>Email<input name="email" type="email" required autoComplete="email" /></label>
+          <label>Password<input name="password" type="password" required minLength={registering ? 8 : 1} autoComplete={registering ? "new-password" : "current-password"} /></label>
+          {registering && (
+            <>
+              <div className="form-row">
+                <label>City<input name="city" required maxLength={100} autoComplete="address-level2" /></label>
+                <label>Phone number<input name="phone" type="tel" required maxLength={40} autoComplete="tel" /></label>
+              </div>
+              {accountType === "shelter" && (
+                <>
+                  <label>Shelter name<input name="shelterName" required maxLength={140} /></label>
+                  <label>Shelter address<input name="shelterAddress" required maxLength={240} placeholder="Street address" autoComplete="street-address" /></label>
+                  <label>Public shelter phone<input name="shelterPhone" type="tel" required maxLength={40} /></label>
+                  <p className="form-hint">The shelter address and public phone will appear on its pet listings.</p>
+                </>
+              )}
+            </>
+          )}
+          {formError && <p className="form-error" role="alert">{formError}</p>}
+          <button className="button button-primary button-wide" disabled={busy}>{busy ? "Please wait…" : registering ? "Create account" : "Log in"} <ArrowRight size={16} /></button>
+        </form>
+        <p className="modal-switch">
+          {registering ? "Already have an account?" : "New to Raining Cats & Dogs?"}{" "}
+          <button onClick={() => onModeChange(registering ? "login" : "register")}>{registering ? "Log in" : "Create account"}</button>
+        </p>
+      </section>
+    </div>
+  );
+}
+
+function PetFormModal({
+  user,
+  onClose,
+  onSubmit,
+}: {
+  user: CurrentUser;
+  onClose: () => void;
+  onSubmit: (event: FormEvent<HTMLFormElement>) => void;
+}) {
+  return (
+    <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+      <section className="form-modal pet-form-modal" role="dialog" aria-modal="true" aria-labelledby="pet-form-title">
+        <button className="modal-close" onClick={onClose} aria-label="Close"><X size={19} /></button>
+        <span className="modal-mark"><PawPrint size={19} /></span>
+        <span className="eyebrow">{user.accountType === "shelter" ? "SHELTER LISTING" : "A NEW HOME AWAITS"}</span>
+        <h2 id="pet-form-title">{user.accountType === "shelter" ? "Add a shelter pet" : "Post a pet for rehoming"}</h2>
+        <p className="modal-intro">Your contact {user.accountType === "shelter" ? "shelter phone and address" : "phone number"} will be shown on this listing.</p>
+        <form className="auth-form" onSubmit={onSubmit}>
+          <div className="form-row">
+            <label>Pet name<input name="name" required maxLength={80} /></label>
+            <label>Pet type<select name="species" required><option>Dog</option><option>Cat</option><option>Rabbit</option><option>Other</option></select></label>
+          </div>
+          <div className="form-row">
+            <label>Breed<input name="breed" required maxLength={100} /></label>
+            <label>Age in months<input name="ageMonths" type="number" min="0" max="1200" required /></label>
+          </div>
+          <label>City<input name="city" required maxLength={100} defaultValue={user.city} /></label>
+          <label>Photo URL <span className="optional">(optional)</span><input name="imageUrl" type="url" maxLength={2000} placeholder="https://…" /></label>
+          <label>About this pet<textarea name="description" rows={4} required maxLength={2400} placeholder="Personality, needs, and what kind of home would suit them…" /></label>
+          <button className="button button-primary button-wide">Publish pet listing <ArrowRight size={16} /></button>
+        </form>
+      </section>
+    </div>
+  );
+}
+
+function PetDetailsModal({
+  pet,
+  saved,
+  onClose,
+  onFavorite,
+}: {
+  pet: Pet;
+  saved: boolean;
+  onClose: () => void;
+  onFavorite: () => void;
+}) {
+  return (
+    <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+      <section className="pet-details-modal" role="dialog" aria-modal="true" aria-labelledby="pet-detail-title">
         <button className="modal-close" onClick={onClose} aria-label="Close pet details"><X size={19} /></button>
-        <div className="modal-photo"><img src={pet.image} alt={`${pet.name}, a ${pet.breed}`} /></div>
-        <div className="modal-content">
-          <div className="eyebrow"><span className="eyebrow-star">✳</span> {pet.source === "Shelter" ? "SHELTER PET" : "REHOMING WITH CARE"}</div>
-          <h2 id="modal-pet-name">{pet.name}<span className="modal-species">{pet.species}</span></h2>
-          <p className="modal-meta">{pet.breed} <span>·</span> {pet.ageLabel} <span>·</span> {pet.city}</p>
-          <p className="modal-summary">{pet.summary}</p>
-          <div className="modal-contact">
-            <span className="contact-avatar">{pet.contactName.charAt(0)}</span>
-            <span><small>A little hello to</small><strong>{pet.contactName}</strong><small>{pet.contactDetail}</small></span>
-            {pet.source === "Shelter" && <BadgeCheck size={18} className="verified-mark" />}
+        <img className="details-photo" src={pet.imageUrl || fallbackImages[pet.species]} alt={pet.name} />
+        <div className="details-content">
+          <span className="eyebrow">{pet.source === "shelter" ? "FROM A LOCAL SHELTER" : "REHOMING WITH CARE"}</span>
+          <h2 id="pet-detail-title">{pet.name}</h2>
+          <p className="details-meta">{pet.breed} · {ageLabel(pet.ageMonths)} · {pet.city}</p>
+          <p className="details-description">{pet.description}</p>
+          <div className="contact-box">
+            <div className="contact-heading"><ShieldCheck size={17} /><span>Contact {pet.source === "shelter" ? "the shelter" : "the pet's person"}</span></div>
+            <strong>{pet.contact.name}</strong>
+            {pet.contact.address && <span>{pet.contact.address}</span>}
+            <a href={`tel:${pet.contact.phone.replace(/[^\d+]/g, "")}`}>Call {pet.contact.phone}</a>
           </div>
-          <div className="modal-actions">
-            <button className="dark-button" onClick={onAsk}>Ask about {pet.name} <ArrowRight size={16} /></button>
-            <button className={`modal-save ${isFavorite ? "is-favorite" : ""}`} onClick={onFavorite} aria-label={isFavorite ? "Remove from saved" : "Save pet"}>
-              <Heart size={18} fill={isFavorite ? "currentColor" : "none"} />
-            </button>
-          </div>
+          <button className={`button ${saved ? "button-saved" : "button-outline"} details-save`} onClick={onFavorite}>
+            <Heart size={16} fill={saved ? "currentColor" : "none"} /> {saved ? "Saved" : "Save this pet"}
+          </button>
         </div>
       </section>
     </div>

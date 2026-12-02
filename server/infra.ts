@@ -1,0 +1,79 @@
+import { createClient as createClickHouseClient, type ClickHouseClient } from "@clickhouse/client";
+import { createClient as createRedisClient } from "redis";
+import mongoose from "mongoose";
+import {
+  AnalyticsOutbox,
+  Comment,
+  CommunityPost,
+  Favorite,
+  PetListing,
+  PostLike,
+  Shelter,
+  User,
+} from "./models";
+
+export const redis = createRedisClient({
+  url: process.env.REDIS_URL ?? "redis://127.0.0.1:6379",
+});
+
+redis.on("error", (error) => console.error("Redis connection error:", error));
+
+let clickhouse: ClickHouseClient | undefined;
+export const getClickHouse = () => {
+  if (!clickhouse) throw new Error("ClickHouse is not connected.");
+  return clickhouse;
+};
+
+export async function connectInfrastructure() {
+  const database = process.env.CLICKHOUSE_DATABASE ?? "raining_cats_and_dogs";
+  if (!/^[a-zA-Z0-9_]+$/.test(database)) {
+    throw new Error("CLICKHOUSE_DATABASE may contain only letters, numbers, and underscores");
+  }
+
+  await mongoose.connect(
+    process.env.MONGODB_URI ?? "mongodb://127.0.0.1:27017/raining_cats_and_dogs",
+  );
+  await Promise.all([
+    User.init(),
+    Shelter.init(),
+    PetListing.init(),
+    Favorite.init(),
+    CommunityPost.init(),
+    Comment.init(),
+    PostLike.init(),
+    AnalyticsOutbox.init(),
+  ]);
+  await redis.connect();
+
+  const clickhouseConfig = {
+    url: process.env.CLICKHOUSE_URL ?? "http://127.0.0.1:8123",
+    username: process.env.CLICKHOUSE_USER ?? "rcd_app",
+    password: process.env.CLICKHOUSE_PASSWORD ?? "local-dev-only-change-me",
+  };
+  const bootstrapClient = createClickHouseClient(clickhouseConfig);
+  try {
+    await bootstrapClient.command({ query: `CREATE DATABASE IF NOT EXISTS ${database}` });
+  } finally {
+    await bootstrapClient.close();
+  }
+
+  clickhouse = createClickHouseClient({ ...clickhouseConfig, database });
+  await clickhouse.command({
+    query: `CREATE TABLE IF NOT EXISTS pet_events (
+      eventId String,
+      occurredAt DateTime64(3, 'UTC'),
+      eventType LowCardinality(String),
+      actorId String,
+      petId String
+    ) ENGINE = ReplacingMergeTree ORDER BY eventId`,
+  });
+}
+
+export async function closeInfrastructure() {
+  if (clickhouse) {
+    await clickhouse.close();
+    clickhouse = undefined;
+  }
+  if (redis.isOpen) await redis.quit();
+  await mongoose.disconnect();
+}
