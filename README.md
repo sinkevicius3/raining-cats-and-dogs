@@ -46,7 +46,10 @@ localhost for development.
   [docs/mongodb-data-model.md](docs/mongodb-data-model.md), not in the public UI.
 - Pet age is entered and filtered with separate year and month selectors.
 - Pet browsing uses 16 listings per page and community uses four posts per
-  page. Redis caches these page responses so revisiting a page can reuse them.
+  page. On first access, Redis preloads up to the first four pages for the
+  current filters and user context. These short-lived cache entries are written
+  one at a time; if Redis rejects a write, preloading stops and the API still
+  serves the database response.
 
 `npm run seed:demo` **replaces all Raining Cats & Dogs application data** in the
 local MongoDB database and ClickHouse event table. It also clears this app's

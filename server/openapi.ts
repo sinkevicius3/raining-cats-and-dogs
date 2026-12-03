@@ -111,7 +111,7 @@ export const openApiSpec = {
           { name: "page", in: "query", schema: { type: "integer", minimum: 1, default: 1 } },
           { name: "pageSize", in: "query", schema: { type: "integer", minimum: 1, maximum: 100, default: 16 } },
         ],
-        responses: { "200": { description: "Pet listings and pagination metadata; Redis caches each page." } },
+        responses: { "200": { description: "Pet listings and pagination metadata; Redis preloads up to the first four pages for the current filters." } },
       },
       post: {
         tags: ["Pets"],
@@ -189,7 +189,7 @@ export const openApiSpec = {
           { name: "page", in: "query", schema: { type: "integer", minimum: 1, default: 1 } },
           { name: "pageSize", in: "query", schema: { type: "integer", minimum: 1, maximum: 20, default: 4 } },
         ],
-        responses: { "200": { description: "Four posts per page by default, with pagination metadata and a Redis-cached response." } },
+        responses: { "200": { description: "Four posts per page by default; Redis preloads up to the first four pages for the current user." } },
       },
       post: {
         tags: ["Community"],

@@ -343,9 +343,43 @@ async function readCache<T>(key: string): Promise<T | null> {
 async function writeCache(key: string, value: unknown, seconds: number) {
   try {
     await redis.setEx(key, seconds, JSON.stringify(value));
+    return true;
   } catch (error) {
     console.error(`Redis cache write failed for ${key}:`, error);
+    return false;
   }
+}
+
+const cacheWarmups = new Map<string, Promise<void>>();
+
+function warmFirstPages<T>(
+  groupKey: string,
+  totalPages: number,
+  cacheKeyForPage: (page: number) => string,
+  loadPage: (page: number) => Promise<T>,
+  ttlSeconds: number,
+) {
+  const pageCount = Math.min(totalPages, 4);
+  if (pageCount < 2 || cacheWarmups.has(groupKey)) return;
+
+  const warmup = (async () => {
+    for (let page = 1; page <= pageCount; page += 1) {
+      const cacheKey = cacheKeyForPage(page);
+      if (await readCache<T>(cacheKey)) continue;
+      const response = await loadPage(page);
+      if (!(await writeCache(cacheKey, response, ttlSeconds))) break;
+    }
+  })();
+  cacheWarmups.set(groupKey, warmup);
+  void warmup.then(
+    () => {
+      if (cacheWarmups.get(groupKey) === warmup) cacheWarmups.delete(groupKey);
+    },
+    (error) => {
+      console.error(`Redis cache warmup failed for ${groupKey}:`, error);
+      if (cacheWarmups.get(groupKey) === warmup) cacheWarmups.delete(groupKey);
+    },
+  );
 }
 
 async function cacheVersion(key: string) {
@@ -745,17 +779,6 @@ app.get(
     }
 
     const filters = parsed.data;
-    const version = await cacheVersion("cache:version:pets");
-    const cacheKey = `cache:pets:v2:${version}:${createHash("sha1").update(JSON.stringify(filters)).digest("hex")}`;
-    const cached = await readCache<{
-      pets: PetDto[];
-      pagination: { page: number; pageSize: number; totalItems: number; totalPages: number };
-    }>(cacheKey);
-    if (cached) {
-      res.json(cached);
-      return;
-    }
-
     const { page: requestedPage, pageSize, ...petFilters } = filters;
     const filter = {
       status: "available",
@@ -778,19 +801,63 @@ app.get(
           }
         : {}),
     };
+    const version = await cacheVersion("cache:version:pets");
+    const cacheKeyForPage = (page: number) => {
+      const pageFilters = { ...filters, page };
+      return `cache:pets:v2:${version}:${createHash("sha1").update(JSON.stringify(pageFilters)).digest("hex")}`;
+    };
+    const cacheKey = cacheKeyForPage(requestedPage);
+    const cached = await readCache<{
+      pets: PetDto[];
+      pagination: { page: number; pageSize: number; totalItems: number; totalPages: number };
+    }>(cacheKey);
+    if (cached) {
+      warmFirstPages(
+        `pets:${cacheKeyForPage(1)}`,
+        cached.pagination.totalPages,
+        cacheKeyForPage,
+        async (page) => {
+          const records = await PetListing.find(filter)
+            .sort({ createdAt: -1, _id: -1 })
+            .skip((page - 1) * pageSize)
+            .limit(pageSize)
+            .lean<PetRecord[]>();
+          return {
+            pets: await presentPets(records),
+            pagination: { page, pageSize, totalItems: cached.pagination.totalItems, totalPages: cached.pagination.totalPages },
+          };
+        },
+        45,
+      );
+      res.json(cached);
+      return;
+    }
+
     const totalItems = await PetListing.countDocuments(filter);
     const totalPages = Math.ceil(totalItems / pageSize);
     const page = Math.min(requestedPage, Math.max(1, totalPages));
-    const records = await PetListing.find(filter)
-      .sort({ createdAt: -1, _id: -1 })
-      .skip((page - 1) * pageSize)
-      .limit(pageSize)
-      .lean<PetRecord[]>();
-    const response = {
-      pets: await presentPets(records),
-      pagination: { page, pageSize, totalItems, totalPages },
+    const loadPage = async (pageNumber: number) => {
+      const records = await PetListing.find(filter)
+        .sort({ createdAt: -1, _id: -1 })
+        .skip((pageNumber - 1) * pageSize)
+        .limit(pageSize)
+        .lean<PetRecord[]>();
+      return {
+        pets: await presentPets(records),
+        pagination: { page: pageNumber, pageSize, totalItems, totalPages },
+      };
     };
-    await writeCache(cacheKey, response, 45);
+    const response = await loadPage(page);
+    const cacheWritten = await writeCache(cacheKey, response, 45);
+    if (cacheWritten) {
+      warmFirstPages(
+        `pets:${cacheKeyForPage(1)}`,
+        totalPages,
+        cacheKeyForPage,
+        loadPage,
+        45,
+      );
+    }
     res.json(response);
   }),
 );
@@ -1149,15 +1216,34 @@ app.get(
       return;
     }
     const { page, pageSize } = parsed.data;
+    const userId = req.session.userId;
     const version = await cacheVersion("cache:version:community");
-    const cacheKey = `cache:community:${version}:${req.session.userId ?? "guest"}:${page}:${pageSize}`;
+    const cacheKeyForPage = (pageNumber: number) =>
+      `cache:community:${version}:${userId ?? "guest"}:${pageNumber}:${pageSize}`;
+    const cacheKey = cacheKeyForPage(page);
     const cached = await readCache<Awaited<ReturnType<typeof presentPosts>>>(cacheKey);
     if (cached) {
+      warmFirstPages(
+        `community:${cacheKeyForPage(1)}`,
+        cached.pagination.totalPages,
+        cacheKeyForPage,
+        (pageNumber) => presentPosts(userId, pageNumber, pageSize),
+        30,
+      );
       res.json(cached);
       return;
     }
-    const response = await presentPosts(req.session.userId, page, pageSize);
-    await writeCache(cacheKey, response, 30);
+    const response = await presentPosts(userId, page, pageSize);
+    const cacheable = await writeCache(cacheKey, response, 30);
+    if (cacheable) {
+      warmFirstPages(
+        `community:${cacheKeyForPage(1)}`,
+        response.pagination.totalPages,
+        cacheKeyForPage,
+        (pageNumber) => presentPosts(userId, pageNumber, pageSize),
+        30,
+      );
+    }
     res.json(response);
   }),
 );
