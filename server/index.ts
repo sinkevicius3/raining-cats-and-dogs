@@ -428,10 +428,13 @@ async function removePetListings(records: PetRecord[]) {
   const petIds = records.map((record) => record._id);
   await Promise.all([
     Favorite.deleteMany({ petId: { $in: petIds } }),
-    AnalyticsOutbox.deleteMany({ petId: { $in: petIds.map(String) } }),
+    AnalyticsOutbox.deleteMany({
+      petId: { $in: petIds.map(String) },
+      eventType: { $nin: ["pet_adopted", "pet_unadopted"] },
+    }),
     deleteUploadedPhotos(records.flatMap((record) => record.photos)),
     getClickHouse().command({
-      query: "ALTER TABLE pet_events DELETE WHERE petId IN {petIds:Array(String)}",
+      query: "ALTER TABLE pet_events DELETE WHERE petId IN {petIds:Array(String)} AND eventType NOT IN ('pet_adopted', 'pet_unadopted')",
       query_params: { petIds: petIds.map(String) },
     }),
   ]);
@@ -933,24 +936,36 @@ app.get(
   "/api/account/statistics",
   requireAuth,
   route(async (_req, res) => {
-    const result = await getClickHouse().query({
-      query: `SELECT
+    const [engagementResult, adoptionResult] = await Promise.all([
+      getClickHouse().query({
+        query: `SELECT
         uniqExactIf(eventId, eventType = 'pet_view') AS petViews,
-        uniqExactIf(eventId, eventType = 'favorite_added') AS favoritesAdded,
-        uniqExactIf(eventId, eventType = 'pet_adopted') AS petsAdopted
+        uniqExactIf(tuple(actorId, petId), eventType = 'favorite_added') AS favoritesAdded
       FROM pet_events
       WHERE occurredAt >= now() - INTERVAL 30 DAY`,
-    });
-    const [totals] = (await result.json<{
+      }),
+      getClickHouse().query({
+        query: `SELECT countIf(latestEvent = 'pet_adopted') AS petsAdopted
+        FROM (
+          SELECT petId, argMax(eventType, occurredAt) AS latestEvent
+          FROM pet_events
+          WHERE occurredAt >= now() - INTERVAL 30 DAY
+            AND eventType IN ('pet_adopted', 'pet_unadopted')
+            AND petId != ''
+          GROUP BY petId
+        )`,
+      }),
+    ]);
+    const [engagement] = (await engagementResult.json<{
       petViews: number;
       favoritesAdded: number;
-      petsAdopted: number;
     }>()).data;
+    const [adoptions] = (await adoptionResult.json<{ petsAdopted: number }>()).data;
     res.json({
       periodDays: 30,
-      petViews: Number(totals?.petViews ?? 0),
-      favoritesAdded: Number(totals?.favoritesAdded ?? 0),
-      petsAdopted: Number(totals?.petsAdopted ?? 0),
+      petViews: Number(engagement?.petViews ?? 0),
+      favoritesAdded: Number(engagement?.favoritesAdded ?? 0),
+      petsAdopted: Number(adoptions?.petsAdopted ?? 0),
     });
   }),
 );
@@ -1011,12 +1026,15 @@ app.patch(
       return;
     }
     const markedAdopted = status === "taken" && pet.status !== "taken";
+    const unmarkedAdopted = status === "available" && pet.status === "taken";
     pet.status = status;
     pet.takenAt = status === "taken" ? pet.takenAt ?? new Date() : null;
     await pet.save();
     if (markedAdopted) {
-      // Keep the platform-wide adoption total independent of account and listing deletion.
-      await queueAnalytics("pet_adopted");
+      // Retain the listing id for reversals, but never attach adoption counts to a user.
+      await queueAnalytics("pet_adopted", "", String(pet._id));
+    } else if (unmarkedAdopted) {
+      await queueAnalytics("pet_unadopted", "", String(pet._id));
     }
     await invalidatePublicCaches();
     const [presented] = await presentPets([pet.toObject() as PetRecord]);

@@ -21,7 +21,8 @@ import {
 } from "lucide-react";
 import { api, type AccountType, type CommunityPost, type CurrentUser, type Pagination, type Pet, type PlatformStatistics } from "./api";
 
-type Page = "home" | "shelter" | "gift" | "community" | "account";
+const pageNames = ["home", "shelter", "gift", "community", "account"] as const;
+type Page = (typeof pageNames)[number];
 type AuthMode = "login" | "register";
 type PetFilters = {
   search: string;
@@ -117,7 +118,10 @@ function PageControls({
 }
 
 function App() {
-  const [page, setPage] = useState<Page>("home");
+  const [page, setPage] = useState<Page>(() => {
+    const savedPage = window.sessionStorage.getItem("rcd-page");
+    return pageNames.find((candidate) => candidate === savedPage) ?? "home";
+  });
   const [user, setUser] = useState<CurrentUser | null>(null);
   const [pets, setPets] = useState<Pet[]>([]);
   const [petPage, setPetPage] = useState(1);
@@ -180,8 +184,15 @@ function App() {
   };
 
   useEffect(() => {
+    window.sessionStorage.setItem("rcd-page", page);
+  }, [page]);
+
+  useEffect(() => {
     void api<{ user: CurrentUser | null }>("/auth/me")
-      .then(({ user: currentUser }) => setUser(currentUser))
+      .then(({ user: currentUser }) => {
+        setUser(currentUser);
+        if (!currentUser) setPage((current) => current === "account" ? "home" : current);
+      })
       .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : "Could not load your account."));
   }, []);
 
@@ -352,6 +363,7 @@ function App() {
       await api<void>("/auth/logout", { method: "POST" });
       setLoadingPosts(true);
       setUser(null);
+      setPage("home");
       notify("You have signed out.");
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not sign out.");
@@ -995,7 +1007,7 @@ function AccountDashboard({
               <div className="site-statistic"><span>Added to favorites</span><strong>{platformStatistics.favoritesAdded.toLocaleString()}</strong></div>
               <div className="site-statistic"><span>Marked as adopted</span><strong>{platformStatistics.petsAdopted.toLocaleString()}</strong></div>
             </div>
-            <p className="statistics-note">Adoptions are counted when a listing is marked as adopted.</p>
+            <p className="statistics-note">Listings later returned to available are removed from the adoption total.</p>
           </>
         ) : (
           <p className="empty-note">Community statistics are unavailable right now.</p>

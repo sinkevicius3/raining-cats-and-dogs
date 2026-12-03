@@ -34,7 +34,7 @@ localhost for development.
 - The account dashboard shows all signed-in users a platform-wide summary of
   pet detail views, favorite additions, and listings marked adopted in the
   last 30 days. Adoption events are recorded when a listing is marked adopted
-  and stored without account or listing identifiers.
+  or returned to available; the report only exposes aggregate totals.
 - Signed-in users can create community posts, comment, like posts, and save
   pets. Authors can delete their own posts and comments. Data is stored in
   MongoDB; login sessions and public read caches use Redis.

@@ -310,7 +310,7 @@ async function seed() {
       occurredAt: toClickHouseDate(pet.takenAt ?? now),
       eventType: "pet_adopted",
       actorId: "",
-      petId: "",
+      petId: String(pet._id),
     });
   }
   for (const favorite of favorites) {
