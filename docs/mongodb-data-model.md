@@ -4,6 +4,8 @@ This is the developer-facing model reference; it is intentionally not part of
 the public application navigation. Mongoose schemas in `server/models.ts` are
 the executable source of truth.
 
+Rendered diagram: [mongodb-data-model.png](./mongodb-data-model.png).
+
 ```mermaid
 erDiagram
     USER ||--o| SHELTER : manages_profile
