@@ -9,6 +9,7 @@ erDiagram
     USER ||--o| SHELTER : manages_profile
     USER ||--o{ PET_LISTING : creates
     SHELTER o|--o{ PET_LISTING : publishes
+    PET_LISTING o|--o{ PET_PHOTO_FILE : has
     USER ||--o{ FAVORITE : saves
     PET_LISTING ||--o{ FAVORITE : receives
     USER ||--o{ COMMUNITY_POST : writes
@@ -48,9 +49,18 @@ erDiagram
         number ageMonths
         string city
         string description
-        array photos "one to ten photo URLs"
+        array photos "external URLs or GridFS photo API paths"
         string status "available or taken"
         date takenAt "expiry starts when taken"
+    }
+    PET_PHOTO_FILE {
+        ObjectId _id "GridFS file ID"
+        string filename
+        number length
+        date uploadDate
+        string metadata.ownerId
+        string metadata.petId "set when attached to a listing"
+        string metadata.contentType
     }
     FAVORITE {
         ObjectId userId
@@ -106,8 +116,15 @@ erDiagram
 - Favorite and post-like uniqueness is enforced with compound indexes:
   `(userId, petId)` and `(postId, userId)`.
 - Community comments and analytics outbox events are separate, growing
-  collections. Pet photos are stored as URLs; uploaded development images live
-  in the local, Git-ignored `uploads/` directory.
+  collections. User-provided photo URLs remain URLs. Uploaded image bytes are
+  stored in the `petPhotos` GridFS bucket (`petPhotos.files` and
+  `petPhotos.chunks`); each `PET_LISTING.photos` array contains a photo API path
+  that refers to its GridFS file ID. GridFS keeps each image outside the pet
+  document, avoiding MongoDB's 16 MB document limit. New uploads not attached
+  to a listing expire after 24 hours.
+- At startup, existing `/uploads/...` files are migrated into GridFS when the
+  local file is available. The old static path remains available as a fallback
+  for legacy files that could not be migrated.
 - Marking a pet taken hides it from public listings immediately. A worker
   removes the listing and its uploaded photos 24 hours after `takenAt`.
 - Deleting an account removes its profile, shelter, pets, favorites, likes, and

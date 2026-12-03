@@ -3,7 +3,13 @@ import { randomUUID } from "node:crypto";
 import { unlink } from "node:fs/promises";
 import path from "node:path";
 import bcrypt from "bcryptjs";
-import { closeInfrastructure, connectInfrastructure, getClickHouse, redis } from "./infra";
+import {
+  closeInfrastructure,
+  connectInfrastructure,
+  getClickHouse,
+  getPetPhotoBucket,
+  redis,
+} from "./infra";
 import {
   AnalyticsOutbox,
   Comment,
@@ -105,6 +111,8 @@ async function clearAppData() {
     .filter((photo) => photo.startsWith("/uploads/"))
     .map((photo) => photo.slice("/uploads/".length))
     .filter((filename) => /^[0-9a-f-]+\.(?:jpg|png|webp)$/i.test(filename));
+  const photoBucket = getPetPhotoBucket();
+  const storedPhotos = await photoBucket.find().toArray();
 
   await getClickHouse().command({ query: "TRUNCATE TABLE pet_events" });
   for await (const key of redis.scanIterator({ MATCH: "cache:*" })) {
@@ -120,6 +128,7 @@ async function clearAppData() {
       }),
     ),
   );
+  await Promise.all(storedPhotos.map((photo) => photoBucket.delete(photo._id)));
   await Promise.all([
     AnalyticsOutbox.deleteMany({}),
     Comment.deleteMany({}),

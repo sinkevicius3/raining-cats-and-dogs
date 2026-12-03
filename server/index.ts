@@ -1,7 +1,9 @@
 import "dotenv/config";
 import { randomUUID, createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
 import { mkdir, unlink } from "node:fs/promises";
 import path from "node:path";
+import { pipeline } from "node:stream/promises";
 import bcrypt from "bcryptjs";
 import { RedisStore } from "connect-redis";
 import express, {
@@ -16,7 +18,7 @@ import multer from "multer";
 import mongoose, { isValidObjectId, type Types } from "mongoose";
 import swaggerUi from "swagger-ui-express";
 import { z, ZodError } from "zod";
-import { closeInfrastructure, connectInfrastructure, getClickHouse, redis } from "./infra";
+import { closeInfrastructure, connectInfrastructure, getClickHouse, getPetPhotoBucket, redis } from "./infra";
 import {
   AnalyticsOutbox,
   Comment,
@@ -68,12 +70,44 @@ app.use(
 app.use("/uploads", express.static(uploadDirectory, { maxAge: "1d" }));
 
 const imageUpload = multer({
-  storage: multer.diskStorage({
-    destination: uploadDirectory,
-    filename: (_req, file, callback) => {
-      callback(null, `${randomUUID()}${imageExtensions[file.mimetype] ?? ".bin"}`);
+  storage: {
+    _handleFile(req, file, callback) {
+      try {
+        const extension = imageExtensions[file.mimetype];
+        if (!extension) {
+          callback(new UploadValidationError("Upload JPG, PNG, or WebP images only."));
+          return;
+        }
+        const id = new mongoose.Types.ObjectId();
+        const uploadStream = getPetPhotoBucket().openUploadStream(`${id.toHexString()}${extension}`, {
+          id,
+          metadata: {
+            ownerId: req.session.userId,
+            petId: null,
+            contentType: file.mimetype,
+          },
+        });
+        void pipeline(file.stream, uploadStream).then(
+          () => callback(null, { filename: id.toHexString() }),
+          (error: unknown) =>
+            callback(error instanceof Error ? error : new Error("Could not store photo in MongoDB.")),
+        );
+      } catch (error) {
+        callback(error instanceof Error ? error : new Error("Could not store photo in MongoDB."));
+      }
     },
-  }),
+    _removeFile(_req, file, callback) {
+      if (!file.filename || !isValidObjectId(file.filename)) {
+        callback(null);
+        return;
+      }
+      void deletePetPhotoFiles([`/api/pet-photos/${file.filename}`]).then(
+        () => callback(null),
+        (error: unknown) =>
+          callback(error instanceof Error ? error : new Error("Could not remove uploaded photo.")),
+      );
+    },
+  },
   limits: { fileSize: 5 * 1024 * 1024, files: 10 },
   fileFilter: (_req, file, callback) => {
     if (!imageExtensions[file.mimetype]) {
@@ -173,6 +207,7 @@ const petSchema = z.object({
     .array(
       z.string().trim().min(1).max(2000).refine((value) => {
         if (/^\/uploads\/[0-9a-f-]+\.(?:jpg|png|webp)$/i.test(value)) return true;
+        if (/^\/api\/pet-photos\/[0-9a-f]{24}$/i.test(value)) return true;
         try {
           return ["http:", "https:"].includes(new URL(value).protocol);
         } catch {
@@ -443,18 +478,99 @@ async function presentPets(records: PetRecord[]): Promise<PetDto[]> {
   });
 }
 
-async function deleteUploadedPhotos(photos: string[]) {
+async function deletePetPhotoFiles(photos: string[]) {
+  const ids = [
+    ...new Set(
+      photos.flatMap((photo) => {
+        const match = /^\/api\/pet-photos\/([0-9a-f]{24})$/i.exec(photo);
+        return match ? [match[1]] : [];
+      }),
+    ),
+  ].map((id) => new mongoose.Types.ObjectId(id));
+  if (!ids.length) return;
+
+  const files = mongoose.connection.collection("petPhotos.files");
+  const chunks = mongoose.connection.collection("petPhotos.chunks");
+  await Promise.all(
+    ids.map(async (id) => {
+      await files.deleteOne({ _id: id });
+      await chunks.deleteMany({ files_id: id });
+    }),
+  );
+}
+
+async function deletePetPhotos(photos: string[]) {
   const filenames = photos
     .filter((photo) => photo.startsWith("/uploads/"))
     .map((photo) => photo.slice("/uploads/".length))
     .filter((filename) => /^[0-9a-f-]+\.(?:jpg|png|webp)$/i.test(filename));
-  await Promise.all(
-    filenames.map((filename) =>
+  await Promise.all([
+    ...filenames.map((filename) =>
       unlink(path.join(uploadDirectory, filename)).catch((error: NodeJS.ErrnoException) => {
         if (error.code !== "ENOENT") throw error;
       }),
     ),
-  );
+    deletePetPhotoFiles(photos),
+  ]);
+}
+
+async function migrateLegacyPetPhotos() {
+  const records = await PetListing.find({ photos: /^\/uploads\// }).lean<PetRecord[]>();
+  const bucket = getPetPhotoBucket();
+
+  for (const record of records) {
+    const migratedPhotos = [...record.photos];
+    const migratedPaths: string[] = [];
+    const sourcePaths: string[] = [];
+
+    for (const [index, photo] of record.photos.entries()) {
+      const match = /^\/uploads\/([0-9a-f-]+\.(?:jpg|png|webp))$/i.exec(photo);
+      if (!match) continue;
+
+      const filename = match[1];
+      const extension = path.extname(filename).toLowerCase();
+      const contentType = Object.keys(imageExtensions).find((type) => imageExtensions[type] === extension);
+      if (!contentType) continue;
+
+      const id = new mongoose.Types.ObjectId();
+      const gridFsPath = `/api/pet-photos/${id.toHexString()}`;
+      const uploadStream = bucket.openUploadStream(`${id.toHexString()}${extension}`, {
+        id,
+        metadata: { ownerId: String(record.creatorId), petId: String(record._id), contentType },
+      });
+
+      try {
+        await pipeline(createReadStream(path.join(uploadDirectory, filename)), uploadStream);
+        migratedPhotos[index] = gridFsPath;
+        migratedPaths.push(gridFsPath);
+        sourcePaths.push(filename);
+      } catch (error) {
+        console.error(`Could not migrate ${photo} for pet listing ${record._id}:`, error);
+      }
+    }
+
+    if (!migratedPaths.length) continue;
+    const result = await PetListing.updateOne(
+      { _id: record._id, photos: record.photos },
+      { $set: { photos: migratedPhotos } },
+    ).catch(async (error: unknown) => {
+      await deletePetPhotoFiles(migratedPaths);
+      throw error;
+    });
+    if (result.modifiedCount !== 1) {
+      await deletePetPhotoFiles(migratedPaths);
+      console.warn(`Skipped photo migration because pet listing ${record._id} changed.`);
+      continue;
+    }
+
+    await Promise.all(
+      sourcePaths.map((filename) =>
+        unlink(path.join(uploadDirectory, filename)).catch((error: NodeJS.ErrnoException) => {
+          if (error.code !== "ENOENT") throw error;
+        }),
+      ),
+    );
+  }
 }
 
 async function removePetListings(records: PetRecord[]) {
@@ -466,7 +582,7 @@ async function removePetListings(records: PetRecord[]) {
       petId: { $in: petIds.map(String) },
       eventType: { $nin: ["pet_adopted", "pet_unadopted"] },
     }),
-    deleteUploadedPhotos(records.flatMap((record) => record.photos)),
+    deletePetPhotos(records.flatMap((record) => record.photos)),
     getClickHouse().command({
       query: "ALTER TABLE pet_events DELETE WHERE petId IN {petIds:Array(String)} AND eventType NOT IN ('pet_adopted', 'pet_unadopted')",
       query_params: { petIds: petIds.map(String) },
@@ -476,11 +592,64 @@ async function removePetListings(records: PetRecord[]) {
   await invalidatePublicCaches();
 }
 
+function getPetPhotoId(photo: string) {
+  const match = /^\/api\/pet-photos\/([0-9a-f]{24})$/i.exec(photo);
+  return match ? new mongoose.Types.ObjectId(match[1]) : null;
+}
+
+async function rollbackPetPhotoAttachment(petId: Types.ObjectId) {
+  const petIdString = String(petId);
+  await Promise.all([
+    mongoose.connection.collection("petPhotos.files").updateMany(
+      { "metadata.petId": petIdString },
+      { $set: { "metadata.petId": null } },
+    ),
+    PetListing.deleteOne({ _id: petId }),
+  ]);
+}
+
+async function attachUploadedPetPhotos(
+  petId: Types.ObjectId,
+  ownerId: string,
+  photoIds: Types.ObjectId[],
+) {
+  if (!photoIds.length) return true;
+  const petIdString = String(petId);
+  let attached = false;
+
+  try {
+    const result = await mongoose.connection.collection("petPhotos.files").updateMany(
+      {
+        _id: { $in: photoIds },
+        "metadata.ownerId": ownerId,
+        "metadata.petId": null,
+      },
+      { $set: { "metadata.petId": petIdString } },
+    );
+    attached = result.modifiedCount === photoIds.length;
+  } catch (error) {
+    await rollbackPetPhotoAttachment(petId);
+    throw error;
+  }
+
+  if (!attached) await rollbackPetPhotoAttachment(petId);
+  return attached;
+}
+
 async function expireTakenPets() {
   const cutoff = new Date(Date.now() - 24 * 60 * 60 * 1000);
   const expired = await PetListing.find({ status: "taken", takenAt: { $lte: cutoff } })
     .lean<PetRecord[]>();
   await removePetListings(expired);
+}
+
+async function expirePendingPetPhotoUploads() {
+  const cutoff = new Date(Date.now() - 24 * 60 * 60 * 1000);
+  const bucket = getPetPhotoBucket();
+  const expired = await bucket
+    .find({ "metadata.petId": null, uploadDate: { $lte: cutoff } })
+    .toArray();
+  await Promise.all(expired.map((file) => bucket.delete(file._id)));
 }
 
 let flushingAnalytics = false;
@@ -757,8 +926,51 @@ app.post(
       res.status(400).json({ error: "Select at least one photo to upload." });
       return;
     }
-    res.status(201).json({ photos: files.map((file) => `/uploads/${file.filename}`) });
+    res.status(201).json({ photos: files.map((file) => `/api/pet-photos/${file.filename}`) });
   },
+);
+
+app.get(
+  "/api/pet-photos/:photoId",
+  route(async (req, res, next) => {
+    if (!isValidObjectId(req.params.photoId)) {
+      res.status(404).json({ error: "Photo not found." });
+      return;
+    }
+
+    const bucket = getPetPhotoBucket();
+    const photoId = new mongoose.Types.ObjectId(req.params.photoId);
+    const file = await bucket.find({ _id: photoId }).limit(1).next();
+    const petId = file?.metadata?.petId;
+    const photoPath = `/api/pet-photos/${photoId.toHexString()}`;
+    if (
+      !file ||
+      typeof petId !== "string" ||
+      !(await PetListing.exists({ _id: petId, photos: photoPath }))
+    ) {
+      res.status(404).json({ error: "Photo not found." });
+      return;
+    }
+
+    const contentType = file.metadata?.contentType;
+    if (typeof contentType !== "string" || !Object.keys(imageExtensions).includes(contentType)) {
+      throw new Error(`Photo ${photoId.toHexString()} has an unsupported stored content type.`);
+    }
+
+    res.setHeader("Content-Type", contentType);
+    res.setHeader("Cache-Control", "public, max-age=86400, immutable");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    const downloadStream = bucket.openDownloadStream(photoId);
+    downloadStream.once("error", (error) => {
+      if (res.headersSent) {
+        console.error(`Could not stream pet photo ${photoId.toHexString()}:`, error);
+        res.destroy(error);
+      } else {
+        next(error);
+      }
+    });
+    downloadStream.pipe(res);
+  }),
 );
 
 app.get(
@@ -932,10 +1144,33 @@ app.post(
   requireAuth,
   route(async (req, res) => {
     const input = petSchema.parse(req.body);
+    const photoIds = input.photos.flatMap((photo) => {
+      const photoId = getPetPhotoId(photo);
+      return photoId ? [photoId] : [];
+    });
+    if (new Set(photoIds.map((photoId) => photoId.toHexString())).size !== photoIds.length) {
+      res.status(400).json({ error: "Each uploaded photo can only be used once." });
+      return;
+    }
+
     const user = await User.findById(req.session.userId);
     if (!user) {
       res.status(401).json({ error: "Please sign in again." });
       return;
+    }
+
+    if (photoIds.length) {
+      const pendingPhotos = await getPetPhotoBucket()
+        .find({
+          _id: { $in: photoIds },
+          "metadata.ownerId": String(user._id),
+          "metadata.petId": null,
+        })
+        .toArray();
+      if (pendingPhotos.length !== photoIds.length) {
+        res.status(400).json({ error: "One or more uploaded photos are invalid or have already been used." });
+        return;
+      }
     }
 
     const listing = await PetListing.create({
@@ -952,6 +1187,11 @@ app.post(
       res.status(409).json({ error: "This shelter account is missing its shelter profile." });
       return;
     }
+    if (!(await attachUploadedPetPhotos(listing._id, String(user._id), photoIds))) {
+      res.status(409).json({ error: "One or more uploaded photos have already been attached to another listing." });
+      return;
+    }
+
     await invalidatePublicCaches();
     const [pet] = await presentPets([listing.toObject() as PetRecord]);
     res.status(201).json({ pet });
@@ -1412,6 +1652,7 @@ async function start() {
   }
   await connectInfrastructure();
   await mkdir(uploadDirectory, { recursive: true });
+  await migrateLegacyPetPhotos();
   app.listen(port, "0.0.0.0", () => {
     console.log(`Raining Cats and Dogs API listening on http://localhost:${port}`);
   });
@@ -1424,6 +1665,15 @@ async function start() {
   }, 60_000);
   takenPetCleanup.unref();
   void expireTakenPets().catch((error) => console.error("Taken pet cleanup failed:", error));
+  const photoUploadCleanup = setInterval(() => {
+    void expirePendingPetPhotoUploads().catch((error) =>
+      console.error("Pending photo upload cleanup failed:", error),
+    );
+  }, 60_000);
+  photoUploadCleanup.unref();
+  void expirePendingPetPhotoUploads().catch((error) =>
+    console.error("Pending photo upload cleanup failed:", error),
+  );
 }
 
 void start().catch(async (error) => {

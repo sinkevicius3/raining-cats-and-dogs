@@ -25,8 +25,10 @@ localhost for development.
 - Signed-in personal accounts can post pets for rehoming; shelter accounts can
   post shelter listings. Their respective contact phone (and shelter address)
   is shown on the pet detail card. Listings accept up to ten photos by URL or
-  device upload (JPG, PNG, or WebP, up to 5 MB each). Uploaded images are stored
-  in the local `uploads/` folder.
+  device upload (JPG, PNG, or WebP, up to 5 MB each). Uploaded image bytes are
+  stored in MongoDB GridFS and linked to the pet listing; external photo URLs
+  remain URLs. Existing local uploads are migrated to GridFS at API startup
+  when their files are available.
 - The account dashboard lets users edit credentials, review their listings and
   saved pets, mark a listing adopted (it is removed after 24 hours), and delete
   their account. Account deletion removes account data and listings; community
@@ -53,9 +55,10 @@ localhost for development.
 
 `npm run seed:demo` **replaces all Raining Cats & Dogs application data** in the
 local MongoDB database and ClickHouse event table. It also clears this app's
-Redis cache/session keys and removes uploaded photos associated with existing
-listings. It seeds 10 demo accounts, 100 shelter pets, 100 rehoming pets, and
-50 community posts, with comments, likes, saved pets, and engagement events.
+Redis cache/session keys and removes uploaded photos from GridFS and any legacy
+`uploads/` files associated with existing listings. It seeds 10 demo accounts,
+100 shelter pets, 100 rehoming pets, and 50 community posts, with comments,
+likes, saved pets, and engagement events.
 The photo URLs use real Unsplash and Pexels pet photos. Use this only when
 resetting local development data.
 
@@ -71,8 +74,9 @@ npm run build
 
 ## What each database does
 
-- **MongoDB** stores accounts, shelter profiles, pet listings and photo URLs,
-  favorites, community posts/comments/likes, and the analytics outbox.
+- **MongoDB** stores accounts, shelter profiles, pet listings, uploaded photo
+  bytes in GridFS, favorites, community posts/comments/likes, and the analytics
+  outbox.
 - **Redis** stores HTTP-only login sessions and short-lived caches for public
   pet and community responses.
 - **ClickHouse** stores pet-view/favorite/adoption events and supplies

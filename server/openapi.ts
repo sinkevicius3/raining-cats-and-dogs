@@ -81,7 +81,7 @@ export const openApiSpec = {
     "/uploads": {
       post: {
         tags: ["Pets"],
-        summary: "Upload up to ten JPG, PNG, or WebP listing photos (5 MB each)",
+        summary: "Upload up to ten JPG, PNG, or WebP listing photos to MongoDB GridFS (5 MB each)",
         security: [{ cookieAuth: [] }],
         requestBody: {
           required: true,
@@ -95,7 +95,37 @@ export const openApiSpec = {
             },
           },
         },
-        responses: { "201": { description: "Uploaded photo URLs" }, "400": { description: "Unsupported file or file too large" } },
+        responses: {
+          "201": {
+            description: "Photo references; unclaimed uploads expire after 24 hours.",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["photos"],
+                  properties: {
+                    photos: {
+                      type: "array",
+                      items: { type: "string", pattern: "^/api/pet-photos/[0-9a-fA-F]{24}$" },
+                    },
+                  },
+                },
+              },
+            },
+          },
+          "400": { description: "Unsupported file or file too large" },
+        },
+      },
+    },
+    "/pet-photos/{photoId}": {
+      get: {
+        tags: ["Pets"],
+        summary: "Stream a photo attached to a pet listing from MongoDB GridFS",
+        parameters: [{ name: "photoId", in: "path", required: true, schema: { type: "string", pattern: "^[0-9a-fA-F]{24}$" } }],
+        responses: {
+          "200": { description: "Image bytes", content: { "image/jpeg": { schema: { type: "string", format: "binary" } }, "image/png": { schema: { type: "string", format: "binary" } }, "image/webp": { schema: { type: "string", format: "binary" } } } },
+          "404": { description: "Photo not found or not attached to a listing" },
+        },
       },
     },
     "/pets": {
@@ -260,7 +290,7 @@ export const openApiSpec = {
           ageMonths: { type: "integer", minimum: 0, maximum: 1200 },
           city: { type: "string", maxLength: 100 },
           description: { type: "string", maxLength: 2400 },
-          photos: { type: "array", minItems: 1, maxItems: 10, items: { type: "string", maxLength: 2000 } },
+          photos: { type: "array", minItems: 1, maxItems: 10, description: "External HTTP(S) URLs or uploaded photo references returned by POST /uploads.", items: { type: "string", maxLength: 2000 } },
         },
       },
       ProfileUpdate: {

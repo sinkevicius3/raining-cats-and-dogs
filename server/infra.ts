@@ -19,9 +19,15 @@ export const redis = createRedisClient({
 redis.on("error", (error) => console.error("Redis connection error:", error));
 
 let clickhouse: ClickHouseClient | undefined;
+let petPhotoBucket: mongoose.mongo.GridFSBucket | undefined;
 export const getClickHouse = () => {
   if (!clickhouse) throw new Error("ClickHouse is not connected.");
   return clickhouse;
+};
+
+export const getPetPhotoBucket = () => {
+  if (!petPhotoBucket) throw new Error("MongoDB photo storage is not connected.");
+  return petPhotoBucket;
 };
 
 export async function connectInfrastructure() {
@@ -33,6 +39,9 @@ export async function connectInfrastructure() {
   await mongoose.connect(
     process.env.MONGODB_URI ?? "mongodb://127.0.0.1:27017/raining_cats_and_dogs",
   );
+  const mongoDatabase = mongoose.connection.db;
+  if (!mongoDatabase) throw new Error("MongoDB connection did not provide a database.");
+  petPhotoBucket = new mongoose.mongo.GridFSBucket(mongoDatabase, { bucketName: "petPhotos" });
   await Promise.all([
     User.init(),
     Shelter.init(),
@@ -88,5 +97,6 @@ export async function closeInfrastructure() {
     clickhouse = undefined;
   }
   if (redis.isOpen) await redis.quit();
+  petPhotoBucket = undefined;
   await mongoose.disconnect();
 }
