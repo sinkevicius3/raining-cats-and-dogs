@@ -646,7 +646,8 @@ function App() {
           <span>raining cats <i>&</i> dogs</span>
         </button>
         <nav className="main-nav" aria-label="Main navigation">
-          <button className={page === "home" || page === "shelter" ? "active" : ""} onClick={() => changePage("shelter")}>Adopt</button>
+          <button className={page === "home" ? "active" : ""} onClick={() => changePage("home")}>Home</button>
+          <button className={page === "shelter" ? "active" : ""} onClick={() => changePage("shelter")}>Adopt</button>
           <button className={page === "gift" ? "active" : ""} onClick={() => changePage("gift")}>Rehoming</button>
           <button className={page === "community" ? "active" : ""} onClick={() => changePage("community")}>Community</button>
         </nav>
@@ -688,7 +689,6 @@ function App() {
               <SectionHeading
                 eyebrow="A LITTLE EXTRA LOVE"
                 title="Waiting for their person"
-                note="Each detail view counts, and favorites carry extra weight."
                 actionLabel="Browse pets"
                 onAction={() => changePage("shelter")}
               />
@@ -849,7 +849,7 @@ function SectionHeading({
 }: {
   eyebrow: string;
   title: string;
-  note: string;
+  note?: string;
   actionLabel?: string;
   onAction?: () => void;
 }) {
@@ -858,7 +858,7 @@ function SectionHeading({
       <div>
         <span className="eyebrow"><PawPrint size={13} /> {eyebrow}</span>
         <h2>{title}</h2>
-        <p>{note}</p>
+        {note && <p>{note}</p>}
       </div>
       {actionLabel && onAction && <button className="link-button" onClick={onAction}>{actionLabel} <ArrowRight size={15} /></button>}
     </div>
