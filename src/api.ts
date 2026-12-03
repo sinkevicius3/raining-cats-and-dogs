@@ -65,6 +65,13 @@ export type Pagination = {
   totalPages: number;
 };
 
+export type PlatformStatistics = {
+  periodDays: number;
+  petViews: number;
+  favoritesAdded: number;
+  petsAdopted: number;
+};
+
 export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
   if (init.body && !(init.body instanceof FormData) && !headers.has("Content-Type")) {

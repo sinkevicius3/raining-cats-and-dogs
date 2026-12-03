@@ -75,6 +75,9 @@ export const openApiSpec = {
     "/account/favorites": {
       get: { tags: ["Accounts"], summary: "List the signed-in user's saved pets", security: [{ cookieAuth: [] }], responses: { "200": { description: "Saved pet listings" } } },
     },
+    "/account/statistics": {
+      get: { tags: ["Accounts"], summary: "Get platform-wide pet engagement totals for the last 30 days", security: [{ cookieAuth: [] }], responses: { "200": { description: "Aggregate pet views, favorite additions, and adoptions" }, "401": { description: "Sign in required" } } },
+    },
     "/uploads": {
       post: {
         tags: ["Pets"],
@@ -160,12 +163,12 @@ export const openApiSpec = {
     "/pets/{petId}/status": {
       patch: {
         tags: ["Pets"],
-        summary: "Mark an owned pet listing available or taken",
+        summary: "Mark an owned pet listing available or adopted",
         security: [{ cookieAuth: [] }],
         parameters: [{ name: "petId", in: "path", required: true, schema: { type: "string" } }],
         requestBody: {
           required: true,
-          content: { "application/json": { schema: { type: "object", required: ["status"], properties: { status: { type: "string", enum: ["available", "taken"] } } } } },
+          content: { "application/json": { schema: { type: "object", required: ["status"], properties: { status: { type: "string", enum: ["available", "taken"], description: "Use taken when marking the listing adopted." } } } } },
         },
         responses: { "200": { description: "Updated pet listing" }, "404": { description: "Listing not found or not owned by caller" } },
       },

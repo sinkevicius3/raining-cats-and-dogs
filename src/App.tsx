@@ -19,7 +19,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { api, type AccountType, type CommunityPost, type CurrentUser, type Pagination, type Pet } from "./api";
+import { api, type AccountType, type CommunityPost, type CurrentUser, type Pagination, type Pet, type PlatformStatistics } from "./api";
 
 type Page = "home" | "shelter" | "gift" | "community" | "account";
 type AuthMode = "login" | "register";
@@ -158,6 +158,8 @@ function App() {
   const [myListings, setMyListings] = useState<Pet[]>([]);
   const [savedPets, setSavedPets] = useState<Pet[]>([]);
   const [loadingDashboard, setLoadingDashboard] = useState(false);
+  const [platformStatistics, setPlatformStatistics] = useState<PlatformStatistics | null>(null);
+  const [loadingStatistics, setLoadingStatistics] = useState(false);
 
   const openAuth = (mode: AuthMode) => {
     setError("");
@@ -285,6 +287,20 @@ function App() {
     if (!user || page !== "account") return;
     let active = true;
     setLoadingDashboard(true);
+    setLoadingStatistics(true);
+    void api<PlatformStatistics>("/account/statistics")
+      .then((statistics) => {
+        if (active) setPlatformStatistics(statistics);
+      })
+      .catch((cause: unknown) => {
+        if (active) {
+          setPlatformStatistics(null);
+          setError(cause instanceof Error ? cause.message : "Could not load community statistics.");
+        }
+      })
+      .finally(() => {
+        if (active) setLoadingStatistics(false);
+      });
     Promise.all([
       api<{ pets: Pet[] }>("/account/listings"),
       api<{ pets: Pet[] }>("/account/favorites"),
@@ -482,12 +498,14 @@ function App() {
   };
 
   const refreshDashboard = async () => {
-    const [{ pets: listings }, { pets: saved }] = await Promise.all([
+    const [{ pets: listings }, { pets: saved }, statistics] = await Promise.all([
       api<{ pets: Pet[] }>("/account/listings"),
       api<{ pets: Pet[] }>("/account/favorites"),
+      api<PlatformStatistics>("/account/statistics"),
     ]);
     setMyListings(listings);
     setSavedPets(saved);
+    setPlatformStatistics(statistics);
   };
 
   const updatePetStatus = async (pet: Pet) => {
@@ -502,7 +520,7 @@ function App() {
       if (status === "taken") setPets((current) => current.filter((item) => item.id !== pet.id));
       setPetReload((current) => current + 1);
       await refreshDashboard();
-      notify(status === "taken" ? "Marked as taken. It will be removed in 24 hours." : "Your listing is available again.");
+      notify(status === "taken" ? "Marked as adopted. It will be removed in 24 hours." : "Your listing is available again.");
       void api<{ pets: Pet[] }>("/pets/suggestions").then(({ pets: next }) => setSuggestions(next));
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not update this listing.");
@@ -763,6 +781,8 @@ function App() {
             listings={myListings}
             savedPets={savedPets}
             loading={loadingDashboard}
+            platformStatistics={platformStatistics}
+            loadingStatistics={loadingStatistics}
             onProfileSubmit={updateProfile}
             onAddPet={handleAddPet}
             onSelectPet={openPet}
@@ -928,6 +948,8 @@ function AccountDashboard({
   listings,
   savedPets,
   loading,
+  platformStatistics,
+  loadingStatistics,
   onProfileSubmit,
   onAddPet,
   onSelectPet,
@@ -939,6 +961,8 @@ function AccountDashboard({
   listings: Pet[];
   savedPets: Pet[];
   loading: boolean;
+  platformStatistics: PlatformStatistics | null;
+  loadingStatistics: boolean;
   onProfileSubmit: (event: FormEvent<HTMLFormElement>) => void;
   onAddPet: () => void;
   onSelectPet: (pet: Pet) => void;
@@ -956,6 +980,27 @@ function AccountDashboard({
         </div>
         <button className="button button-primary" onClick={onAddPet}><Plus size={16} /> Add a pet</button>
       </div>
+
+      <section className="dashboard-panel site-statistics-panel">
+        <div className="dashboard-section-heading statistics-heading">
+          <div><span className="eyebrow">COMMUNITY OVERVIEW</span><h2>Last 30 days</h2></div>
+          <span className="statistics-audience">All members</span>
+        </div>
+        {loadingStatistics ? (
+          <p className="empty-note">Loading community statistics…</p>
+        ) : platformStatistics ? (
+          <>
+            <div className="site-statistics-grid">
+              <div className="site-statistic"><span>Pet detail views</span><strong>{platformStatistics.petViews.toLocaleString()}</strong></div>
+              <div className="site-statistic"><span>Added to favorites</span><strong>{platformStatistics.favoritesAdded.toLocaleString()}</strong></div>
+              <div className="site-statistic"><span>Marked as adopted</span><strong>{platformStatistics.petsAdopted.toLocaleString()}</strong></div>
+            </div>
+            <p className="statistics-note">Adoptions are counted when a listing is marked as adopted.</p>
+          </>
+        ) : (
+          <p className="empty-note">Community statistics are unavailable right now.</p>
+        )}
+      </section>
 
       <div className="dashboard-grid">
         <section className="dashboard-panel profile-panel">
@@ -1058,11 +1103,11 @@ function DashboardPetCard({
         <img src={pet.photos[0] || fallbackImages[pet.species]} alt="" />
         <span><strong>{pet.name}</strong><small>{pet.breed} · {ageLabel(pet.ageMonths)} · {pet.city}</small></span>
       </button>
-      <span className={`listing-status ${taken ? "taken" : ""}`}>{taken ? "Taken" : "Available"}</span>
-      {taken && pet.takenAt && <small className="expiry-note">Removed 24 hours after marking taken</small>}
+      <span className={`listing-status ${taken ? "taken" : ""}`}>{taken ? "Adopted" : "Available"}</span>
+      {taken && pet.takenAt && <small className="expiry-note">Removed 24 hours after marking adopted</small>}
       {managed && (
         <div className="dashboard-pet-actions">
-          <button className="button button-outline" onClick={() => onUpdateStatus?.(pet)}>{taken ? "Mark available" : "Mark taken"}</button>
+          <button className="button button-outline" onClick={() => onUpdateStatus?.(pet)}>{taken ? "Mark available" : "Mark as adopted"}</button>
           <button className="delete-icon-button" onClick={() => onDelete?.(pet)} aria-label={`Delete ${pet.name} listing`}><Trash2 size={15} /></button>
         </div>
       )}

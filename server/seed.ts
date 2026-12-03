@@ -205,6 +205,7 @@ async function seed() {
     const selectedPhoto = profile.photos[
       (categoryIndex + Math.floor(categoryIndex / 3) + photoOffset) % profile.photos.length
     ];
+    const markedAdopted = index % 25 === 0;
     return {
       creatorId: owner._id,
       ...(source === "shelter" ? { shelterId: shelterIdByOwner.get(String(owner._id)) } : {}),
@@ -216,8 +217,8 @@ async function seed() {
       city: cities[(categoryIndex + (source === "gift" ? 2 : 0)) % cities.length],
       description: profile.description,
       photos: [selectedPhoto.startsWith("http") ? selectedPhoto : photoUrl(selectedPhoto)],
-      status: "available",
-      takenAt: null,
+      status: markedAdopted ? "taken" : "available",
+      takenAt: markedAdopted ? now : null,
       createdAt,
       updatedAt: createdAt,
     };
@@ -302,6 +303,15 @@ async function seed() {
         petId: String(pets[petIndex]._id),
       });
     }
+  }
+  for (const pet of pets.filter((record) => record.status === "taken")) {
+    events.push({
+      eventId: randomUUID(),
+      occurredAt: toClickHouseDate(pet.takenAt ?? now),
+      eventType: "pet_adopted",
+      actorId: "",
+      petId: "",
+    });
   }
   for (const favorite of favorites) {
     events.push({

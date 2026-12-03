@@ -28,15 +28,19 @@ localhost for development.
   device upload (JPG, PNG, or WebP, up to 5 MB each). Uploaded images are stored
   in the local `uploads/` folder.
 - The account dashboard lets users edit credentials, review their listings and
-  saved pets, mark a listing taken (it is removed after 24 hours), and delete
+  saved pets, mark a listing adopted (it is removed after 24 hours), and delete
   their account. Account deletion removes account data and listings; community
   posts and comments remain attributed to `deleted_user`.
+- The account dashboard shows all signed-in users a platform-wide summary of
+  pet detail views, favorite additions, and listings marked adopted in the
+  last 30 days. Adoption events are recorded when a listing is marked adopted
+  and stored without account or listing identifiers.
 - Signed-in users can create community posts, comment, like posts, and save
   pets. Authors can delete their own posts and comments. Data is stored in
   MongoDB; login sessions and public read caches use Redis.
-- Pet views and favorite actions enter a MongoDB outbox and are delivered to
-  ClickHouse. The home-page suggestions rank available pets with the least
-  recent engagement. The outbox retries failed analytics writes.
+- Pet views, favorite actions, and adoption marks enter a MongoDB outbox and
+  are delivered to ClickHouse. The home-page suggestions rank available pets
+  with the least recent engagement. The outbox retries failed analytics writes.
 - Swagger UI is available at [http://localhost:3001/api/docs](http://localhost:3001/api/docs).
 - The developer-only MongoDB model diagram and collection notes are in
   [docs/mongodb-data-model.md](docs/mongodb-data-model.md), not in the public UI.
@@ -68,10 +72,10 @@ npm run build
   favorites, community posts/comments/likes, and the analytics outbox.
 - **Redis** stores HTTP-only login sessions and short-lived caches for public
   pet and community responses.
-- **ClickHouse** stores pet-view/favorite events and supplies engagement counts
-  for home-page recommendations. A pet detail open counts as one view; a
-  favorite counts as three engagement points. The four lowest-scoring available
-  pets are suggested.
+- **ClickHouse** stores pet-view/favorite/adoption events and supplies
+  engagement counts for home-page recommendations and the account dashboard.
+  A pet detail open counts as one view; a favorite counts as three engagement
+  points. The four lowest-scoring available pets are suggested.
 
 Check each local service independently:
 

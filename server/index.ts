@@ -929,6 +929,32 @@ app.get(
   }),
 );
 
+app.get(
+  "/api/account/statistics",
+  requireAuth,
+  route(async (_req, res) => {
+    const result = await getClickHouse().query({
+      query: `SELECT
+        uniqExactIf(eventId, eventType = 'pet_view') AS petViews,
+        uniqExactIf(eventId, eventType = 'favorite_added') AS favoritesAdded,
+        uniqExactIf(eventId, eventType = 'pet_adopted') AS petsAdopted
+      FROM pet_events
+      WHERE occurredAt >= now() - INTERVAL 30 DAY`,
+    });
+    const [totals] = (await result.json<{
+      petViews: number;
+      favoritesAdded: number;
+      petsAdopted: number;
+    }>()).data;
+    res.json({
+      periodDays: 30,
+      petViews: Number(totals?.petViews ?? 0),
+      favoritesAdded: Number(totals?.favoritesAdded ?? 0),
+      petsAdopted: Number(totals?.petsAdopted ?? 0),
+    });
+  }),
+);
+
 app.put(
   "/api/pets/:petId/favorite",
   requireAuth,
@@ -984,9 +1010,14 @@ app.patch(
       res.status(404).json({ error: "Pet listing not found." });
       return;
     }
+    const markedAdopted = status === "taken" && pet.status !== "taken";
     pet.status = status;
     pet.takenAt = status === "taken" ? pet.takenAt ?? new Date() : null;
     await pet.save();
+    if (markedAdopted) {
+      // Keep the platform-wide adoption total independent of account and listing deletion.
+      await queueAnalytics("pet_adopted");
+    }
     await invalidatePublicCaches();
     const [presented] = await presentPets([pet.toObject() as PetRecord]);
     res.json({ pet: presented });
