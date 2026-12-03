@@ -949,11 +949,6 @@ app.put(
     );
     if (result.upsertedCount) {
       await queueAnalytics("favorite_added", req.session.userId, String(pet._id));
-      try {
-        await redis.del("cache:suggestions");
-      } catch (error) {
-        console.error("Redis suggestion cache invalidation failed:", error);
-      }
     }
     res.json({ saved: true });
   }),
@@ -970,11 +965,6 @@ app.delete(
     const result = await Favorite.deleteOne({ userId: req.session.userId, petId: req.params.petId });
     if (result.deletedCount) {
       await queueAnalytics("favorite_removed", req.session.userId, req.params.petId);
-      try {
-        await redis.del("cache:suggestions");
-      } catch (error) {
-        console.error("Redis suggestion cache invalidation failed:", error);
-      }
     }
     res.sendStatus(204);
   }),

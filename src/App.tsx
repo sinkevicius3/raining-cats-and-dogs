@@ -356,7 +356,13 @@ function App() {
         else updated.add(pet.id);
         return updated;
       });
-      void api<{ pets: Pet[] }>("/pets/suggestions").then(({ pets: next }) => setSuggestions(next));
+      if (!saved) {
+        window.setTimeout(() => {
+          void api<{ pets: Pet[] }>("/pets/suggestions")
+            .then(({ pets: next }) => setSuggestions(next))
+            .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : "Could not load suggestions."));
+        }, 3 * 60 * 1000);
+      }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not update saved pets.");
     }
