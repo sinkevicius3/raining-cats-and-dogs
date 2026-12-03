@@ -6,7 +6,7 @@ the executable source of truth.
 
 ```mermaid
 erDiagram
-    USER ||--o| SHELTER : owns
+    USER ||--o| SHELTER : manages_profile
     USER ||--o{ PET_LISTING : creates
     SHELTER o|--o{ PET_LISTING : publishes
     USER ||--o{ FAVORITE : saves
@@ -91,11 +91,15 @@ erDiagram
 
 ## Modeling decisions
 
-- Every account has email, password hash, city, and a required phone number.
-  Personal accounts require first/last names; shelters use their shelter
-  profile name instead. `accountType` controls which listings it may create.
-- A shelter account owns one `shelters` document. Shelter contact phone and
-  street address live on that document; there is no `memberIds` array.
+- `User` is the universal account model for both personal users and shelters.
+  `accountType` distinguishes them and controls which listings they may create.
+  Personal accounts require first/last names; shelter accounts use their
+  associated shelter profile name instead.
+- A shelter-type user has one associated `shelters` profile. Its
+  `ownerUserId` references the universal user account that manages that
+  profile; this is an application relationship, not a claim of legal
+  ownership of the shelter organization. Shelter contact phone and street
+  address live on the profile; there is no `memberIds` array.
 - A `petListings` document is a shelter listing or a user's gift/rehoming
   listing. Both reference their creator; shelter listings additionally
   reference the shelter profile.
